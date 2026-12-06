@@ -29,9 +29,9 @@
         .section { min-width: 0; padding: clamp(1.15rem, 4vw, 2.4rem); }
         .summary, .feedback { text-align: center; }
         .form-panel { display: grid; align-content: center; border-inline-start: 1px solid var(--border); }
-        .amount { display: block; margin-top: .2rem; font-size: clamp(2.25rem, 7vw, 3.4rem); font-weight: 800; letter-spacing: -.055em; line-height: 1.15; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+        .amount { display: block; margin-top: .2rem; font-size: clamp(1.65rem, 4vw, 2.15rem); font-weight: 750; letter-spacing: -.035em; line-height: 1.15; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
         figure { margin: 1.15rem auto .65rem; }
-        figure img { display: block; width: min(10.75rem, 100%); height: auto; margin: auto; padding: .45rem; border: 1px solid var(--border); border-radius: .8rem; }
+        figure img { display: block; width: min(15rem, 100%); height: auto; margin: auto; padding: .45rem; border: 1px solid var(--border); border-radius: .8rem; }
         figcaption, .hint { color: var(--muted); font-size: .88rem; }
         figcaption { margin-top: .45rem; font-weight: 650; }
         .hint { margin-top: .45rem; }
@@ -97,7 +97,7 @@
                 <h2>Factura {{ $invoiceNumber }}</h2>
                 <strong class="amount">S/ {{ $amount }}</strong>
                 <figure>
-                    <img src="{{ $qr }}" width="172" height="172" alt="{{ $hasCompanyQr ? 'QR de Yape de la empresa' : 'QR ilustrativo' }}">
+                    <img src="{{ $qr }}" width="240" height="240" alt="{{ $hasCompanyQr ? 'QR de Yape de la empresa' : 'QR ilustrativo' }}">
                     <figcaption>{{ $hasCompanyQr ? 'QR de Yape de la empresa' : 'QR ilustrativo' }}</figcaption>
                     @if ($hasCompanyQr)
                         <p class="hint">Modo de simulación. No hagas una transferencia real durante la prueba.</p>
