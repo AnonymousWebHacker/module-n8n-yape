@@ -82,7 +82,6 @@
             @endif
             <span>{{ $companyName }}</span>
         </div>
-        <span class="badge">Simulación</span>
     </div>
 </header>
 <main>
@@ -91,32 +90,35 @@
         <h1 id="checkout-heading">{{ $pageHeading }}</h1>
     </div>
 
-    @if (! $checkout->payment_id && ! $settled)
+    @if (! $checkout->payment_id && ! $settled && ! $checkout->code_digest)
         <div class="card checkout">
             <section class="section summary">
                 <h2>Factura {{ $invoiceNumber }}</h2>
                 <strong class="amount">S/ {{ $amount }}</strong>
                 <figure>
-                    <img src="{{ $qr }}" width="240" height="240" alt="{{ $hasCompanyQr ? 'QR de Yape de la empresa' : 'QR ilustrativo' }}">
-                    <figcaption>{{ $hasCompanyQr ? 'QR de Yape de la empresa' : 'QR ilustrativo' }}</figcaption>
+                    <img src="{{ $qr }}" width="240" height="240" alt="QR de Yape de la empresa">
+                    <figcaption>QR de Yape de la empresa</figcaption>
                     @if ($hasCompanyQr)
-                        <p class="hint">Modo de simulación. No hagas una transferencia real durante la prueba.</p>
+                        <p class="hint">Escanea el QR con Yape y realiza el pago por el monto indicado.</p>
                     @endif
                 </figure>
             </section>
-            <form class="section form-panel" method="post" action="{{ route('pgm.yape.demo.confirm', ['token' => $checkout->token]) }}">
+            <form class="section form-panel" method="post" action="{{ route('pgm.yape.checkout.confirm', ['token' => $checkout->token]) }}">
                 @csrf
                 <label for="code">Confirma tu pago</label>
-                <p class="hint" id="code-hint">Ingresa el código de tres dígitos del aviso simulado.</p>
+                <p class="hint" id="code-hint">Ingresa el código de seguridad de tres dígitos del aviso de Yape.</p>
                 <input id="code" name="code" inputmode="numeric" autocomplete="off" maxlength="3" pattern="[0-9]{3}" placeholder="•••" aria-describedby="code-hint" required>
                 <button type="submit">Comprobar pago</button>
                 <p role="status" hidden></p>
             </form>
         </div>
-        <section class="card feedback pending" id="checking" aria-live="polite" hidden>
+    @endif
+
+    @if (! $checkout->payment_id && ! $settled)
+        <section class="card feedback pending" id="checking" aria-live="polite" @if (! $checkout->code_digest) hidden @endif>
             <span class="status-icon" aria-hidden="true"></span>
-            <h2>Comprobando tu pago</h2>
-            <p class="hint">No vuelvas a pagar.</p>
+            <h2 id="checking-heading">{{ $checkout->code_digest ? 'Esperando confirmación de Yape' : 'Comprobando tu pago' }}</h2>
+            <p class="hint" id="checking-message">No vuelvas a pagar. Actualizaremos esta página cuando llegue la confirmación.</p>
         </section>
     @endif
 
@@ -125,7 +127,7 @@
             <i></i><i></i><i></i><i></i>
             <span class="status-icon">✓</span>
         </div>
-        <h2>{{ $settled && ! $checkout->payment_id ? 'Factura pagada' : 'Pago simulado confirmado' }}</h2>
+        <h2>{{ $settled && ! $checkout->payment_id ? 'Factura pagada' : 'Pago recibido' }}</h2>
         <p class="hint">Factura {{ $invoiceNumber }}</p>
         <strong class="amount">S/ {{ $amount }}</strong>
         <div id="receipt-options" @unless ($receiptUrl) hidden @endunless>
@@ -142,8 +144,15 @@
     const status = form?.querySelector('[role=status]');
     const receipt = document.querySelector('#receipt');
     const receiptOptions = document.querySelector('#receipt-options');
+    const statusUrl = @json(route('pgm.yape.checkout.status', ['token' => $checkout->token]));
+    const checkingMessage = document.querySelector('#checking-message');
+    const checkingHeading = document.querySelector('#checking-heading');
+    let codeSubmitted = {{ $checkout->code_digest ? 'true' : 'false' }};
+    let submissionPending = false;
+    let polling = false;
 
     function showError(message) {
+        if (!form || !checkout || !checking || !status) return;
         checkout.hidden = false;
         checking.hidden = true;
         status.textContent = message;
@@ -152,43 +161,130 @@
         form.querySelector('input').focus();
     }
 
+    function showPaid(result) {
+        if (result.receipt_url) {
+            receipt.href = result.receipt_url;
+            receiptOptions.hidden = false;
+        }
+        checkout && (checkout.hidden = true);
+        checking && (checking.hidden = true);
+        confirmed.hidden = false;
+        const paidTitle = result.payment_id ? 'Pagado con Yape' : 'Factura pagada';
+        document.querySelector('#checkout-heading').textContent = paidTitle;
+        confirmed.querySelector('h2').textContent = result.payment_id ? 'Pago recibido' : 'Factura pagada';
+        document.title = paidTitle + ' · ' + @json($invoiceNumber);
+    }
+
+    function showReview() {
+        if (checkout) checkout.hidden = true;
+        if (checking) {
+            checking.classList.remove('pending');
+            checking.querySelector('.status-icon').textContent = '!';
+            checkingHeading.textContent = 'Pago en revisión';
+            checkingMessage.textContent = 'No vuelvas a pagar. La empresa verificará el aviso recibido.';
+            checking.hidden = false;
+        }
+    }
+
+    async function refreshStatus() {
+        const response = await fetch(statusUrl, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.json();
+    }
+
+    async function pollStatus() {
+        if (polling) return;
+        polling = true;
+        let delay = 2000;
+        try {
+            while (true) {
+                try {
+                    const result = await refreshStatus();
+                    if (result.status === 'paid') {
+                        showPaid(result);
+                        return;
+                    }
+                    if (result.status === 'review') {
+                        showReview();
+                        return;
+                    }
+                    if (result.status === 'expired') {
+                        showError('Este enlace venció. Solicita uno nuevo antes de pagar.');
+                        return;
+                    }
+                    if (result.status === 'waiting_for_notice') {
+                        submissionPending = false;
+                        codeSubmitted = true;
+                        if (checkout) checkout.hidden = true;
+                        if (checking) {
+                            checking.classList.add('pending');
+                            checkingHeading.textContent = 'Esperando confirmación de Yape';
+                            checkingMessage.textContent = 'No vuelvas a pagar. Actualizaremos esta página cuando llegue la confirmación.';
+                            checking.hidden = false;
+                        }
+                    } else if (result.status === 'waiting_for_code' && submissionPending && form) {
+                        submissionPending = false;
+                        showError('No pudimos guardar el código todavía. Comprueba la conexión y vuelve a enviarlo; no hagas otro pago.');
+                        return;
+                    } else if (result.status === 'waiting_for_code' && codeSubmitted && form) {
+                        codeSubmitted = false;
+                        checking.hidden = true;
+                        checkout.hidden = false;
+                    }
+                    delay = Math.min(delay * 1.5, 15000);
+                } catch {
+                    if (codeSubmitted && checkingMessage) {
+                        checkingMessage.textContent = 'Conexión interrumpida. Seguimos buscando la confirmación; no vuelvas a pagar.';
+                    }
+                    delay = Math.min(delay * 2, 30000);
+                }
+                await new Promise(resolve => setTimeout(resolve, delay));
+            }
+        } finally {
+            polling = false;
+        }
+    }
+
     form?.addEventListener('submit', async event => {
         event.preventDefault();
         const button = form.querySelector('button');
         const data = new FormData(form);
         button.disabled = true;
+        submissionPending = true;
         status.hidden = true;
-        checkout.hidden = true;
-        checking.hidden = false;
-
-        for (let attempt = 0; attempt < 12; attempt++) {
-            try {
-                const response = await fetch(form.action, { method: 'POST', body: data, headers: { Accept: 'application/json' } });
-                if (!response.ok) throw new Error();
-                const result = await response.json();
-                if (result.status === 'confirmed') {
-                    if (result.receipt_url) {
-                        receipt.href = result.receipt_url;
-                        receiptOptions.hidden = false;
-                    }
-                    checking.hidden = true;
-                    confirmed.hidden = false;
-                    document.querySelector('#checkout-heading').textContent = 'Pagado con Yape';
-                    document.title = 'Pagado con Yape · ' + @json($invoiceNumber);
-                    return;
-                }
-                if (result.status === 'review') {
-                    showError('El aviso requiere revisión.');
-                    return;
-                }
-                if (attempt < 11) await new Promise(resolve => setTimeout(resolve, 11000));
-            } catch {
-                showError('No pudimos verificar el aviso. Vuelve a intentarlo con el mismo código.');
+        status.hidden = true;
+        try {
+            const response = await fetch(form.action, { method: 'POST', body: data, headers: { Accept: 'application/json' } });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const result = await response.json();
+            submissionPending = false;
+            if (result.status === 'confirmed') {
+                showPaid(result);
                 return;
             }
+            if (result.status === 'review') {
+                showReview();
+                return;
+            }
+            codeSubmitted = result.status === 'waiting_for_notice';
+            if (codeSubmitted) {
+                checkout.hidden = true;
+                checking.classList.add('pending');
+                checkingHeading.textContent = 'Esperando confirmación de Yape';
+                checkingMessage.textContent = 'No vuelvas a pagar. Actualizaremos esta página cuando llegue la confirmación.';
+                checking.hidden = false;
+                pollStatus();
+            }
+        } catch (error) {
+            console.error('No se pudo enviar el código al servicio de pago.', error);
+            checking.hidden = false;
+            checkingHeading.textContent = 'Verificando estado del pago';
+            checkingMessage.textContent = 'No vuelvas a pagar. Estamos comprobando si recibimos tu código.';
+            pollStatus();
         }
-        showError('El aviso sigue pendiente. Puedes volver a comprobarlo con el mismo código.');
     });
+
+    if (codeSubmitted) pollStatus();
 </script>
 </body>
 </html>

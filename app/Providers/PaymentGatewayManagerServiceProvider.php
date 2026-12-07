@@ -57,7 +57,7 @@ final class PaymentGatewayManagerServiceProvider extends ModuleServiceProvider
             }
 
             $checkout = YapeDemoPayment::query()->where('invoice_id', $current->id)->first();
-            $link = $checkout ? route('pgm.yape.demo.show', ['token' => $checkout->token]) : null;
+            $link = $checkout ? route('pgm.yape.checkout.show', ['token' => $checkout->token]) : null;
             if (filled($current->payment_link) && $current->payment_link !== $link) {
                 return null;
             }
@@ -89,7 +89,7 @@ final class PaymentGatewayManagerServiceProvider extends ModuleServiceProvider
             }
             $checkout->fill(['explicit_demo' => true])->save();
 
-            $link = route('pgm.yape.demo.show', ['token' => $checkout->token]);
+            $link = route('pgm.yape.checkout.show', ['token' => $checkout->token]);
             $current->forceFill(['payment_link' => $link])->save();
 
             return $link;

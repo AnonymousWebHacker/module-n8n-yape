@@ -16,7 +16,7 @@ final class YapePilotSettingsController
             'enabled' => $settings?->enabled ?? false,
             'has_token' => $settings?->token_hash !== null,
             'n8n_webhook_url' => $settings?->n8n_webhook_url,
-            'webhook_url' => route('pgm.yape.test-notices'),
+            'webhook_url' => route('pgm.yape.notifications'),
         ]);
     }
 

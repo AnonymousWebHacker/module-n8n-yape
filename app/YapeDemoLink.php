@@ -38,7 +38,7 @@ final class YapeDemoLink extends Command
             $checkout->update(['explicit_demo' => true]);
         }
 
-        $this->line(route('pgm.yape.demo.show', ['token' => $checkout->token]));
+        $this->line(route('pgm.yape.checkout.show', ['token' => $checkout->token]));
 
         return self::SUCCESS;
     }

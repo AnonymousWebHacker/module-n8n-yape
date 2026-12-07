@@ -15,7 +15,7 @@ final class YapeDemoPayment extends Model
 
     protected $keyType = 'string';
 
-    protected $fillable = ['token', 'invoice_id', 'amount_minor', 'expires_at', 'code_digest', 'notice_id', 'payment_id', 'explicit_demo'];
+    protected $fillable = ['token', 'invoice_id', 'amount_minor', 'expires_at', 'code_digest', 'notice_id', 'payment_id', 'explicit_demo', 'status', 'review_reason'];
 
     protected function casts(): array
     {

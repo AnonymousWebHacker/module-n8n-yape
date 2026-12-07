@@ -100,7 +100,7 @@ window.InvoiceShelf.booting((_app, router, extensions) => {
       const buttonClass = 'rounded-md border border-line-default px-3 py-2 text-sm font-medium text-heading'
       return () => h('section', { class: 'max-w-2xl space-y-4' }, [
         h('h1', { class: 'text-2xl font-semibold text-heading' }, 'Configure n8n'),
-        h('p', { class: 'text-sm text-muted' }, 'Receive simulated Yape notifications.'),
+        h('p', { class: 'text-sm text-muted' }, 'Receive Yape payment notices through n8n and reconcile them with checkout codes.'),
         error.value && h('p', { role: 'alert', class: 'text-sm text-status-red' }, error.value),
         status.value && h('p', { role: 'status', class: 'text-sm text-body' }, status.value),
         !settings.value && error.value && h('button', { class: buttonClass, type: 'button', onClick: load }, 'Retry'),
@@ -115,7 +115,7 @@ window.InvoiceShelf.booting((_app, router, extensions) => {
             h('span', { class: 'block text-sm text-muted' }, 'Use a dedicated n8n webhook for connection tests.'),
           ]),
           h('label', { class: 'block space-y-1 text-sm text-heading' }, [
-            h('span', 'InvoiceShelf receiver URL'),
+            h('span', 'Saldar payment-notice URL'),
             h('input', { class: 'block w-full rounded-md', readonly: true, value: settings.value.webhook_url }),
           ]),
           h('label', { class: 'flex items-center gap-2 text-sm text-heading' }, [

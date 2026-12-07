@@ -2,20 +2,14 @@
 
 namespace Modules\PaymentGatewayManager\Http;
 
-use App\Domains\Accounts\Models\Company;
 use App\Domains\Accounts\Models\CompanySetting;
-use App\Domains\Receivables\Application\PaymentService;
-use App\Domains\Receivables\Contracts\PaymentNumberAssigner;
 use App\Domains\Receivables\Models\Payment;
-use App\Domains\Receivables\Models\PaymentMethod;
 use App\Domains\Sales\Models\Invoice;
-use App\Platform\Pdf\Rendering\QrCode;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Response;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\URL;
 use Modules\PaymentGatewayManager\YapeDemoPayment;
-use Modules\PaymentGatewayManager\YapeTestNotice;
+use Modules\PaymentGatewayManager\Support\YapeReconciliationService;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 final class YapeDemoPaymentController
@@ -36,7 +30,8 @@ final class YapeDemoPaymentController
         $settled = (int) $invoice->due_amount <= 0;
         abort_if(
             ! $checkout->payment_id && ! $settled
-                && ($checkout->expires_at->isPast() || (int) $invoice->due_amount !== $checkout->amount_minor),
+                && (($checkout->expires_at->isPast() && ! $checkout->code_digest)
+                    || (int) $invoice->due_amount !== $checkout->amount_minor),
             410,
             'Usa el enlace del correo más reciente de la factura.',
         );
@@ -45,8 +40,8 @@ final class YapeDemoPaymentController
         $hasCompanyQr = is_string($companyQr)
             && preg_match('~\Adata:image/(?:png|jpeg);base64,[A-Za-z0-9+/]+={0,2}\z~', $companyQr) === 1;
 
-        $qr = QrCode::svg('YAPE SIMULATION — '.$invoice->invoice_number, size: 172, margin: 4);
-        $qr = str_replace('fill="#000000"', 'fill="#820e94"', $qr);
+        abort_unless($hasCompanyQr || $settled || $checkout->payment_id, 503, 'La empresa todavía no configuró su QR de Yape.');
+        $qr = $hasCompanyQr ? $companyQr : null;
 
         return response()->view('pgm::yape-demo', [
             'checkout' => $checkout,
@@ -56,83 +51,33 @@ final class YapeDemoPaymentController
             'companyName' => $invoice->company->name,
             'companyLogo' => $invoice->company->logo,
             'amount' => sprintf('%d.%02d', intdiv($checkout->amount_minor, 100), $checkout->amount_minor % 100),
-            'qr' => $hasCompanyQr ? $companyQr : 'data:image/svg+xml;base64,'.base64_encode($qr),
-            'hasCompanyQr' => $hasCompanyQr,
+            'qr' => $qr,
         ])->header('Cache-Control', 'no-store')->header('Referrer-Policy', 'no-referrer');
     }
 
-    public function confirm(YapeDemoCodeRequest $request, string $token): JsonResponse
+    public function status(string $token, YapeReconciliationService $reconciliation): JsonResponse
     {
-        return DB::transaction(function () use ($request, $token): JsonResponse {
-            $checkout = $this->checkout($token, true);
+        $checkout = $this->checkout($token);
+        $status = $reconciliation->checkoutStatus($checkout);
 
-            if ($checkout->payment_id) {
-                return response()->json(['status' => 'confirmed', 'receipt_url' => $this->receiptUrl($checkout)]);
-            }
+        return response()->json([
+            'status' => $status,
+            'payment_id' => $checkout->payment_id,
+            'receipt_url' => $status === 'paid' ? $this->receiptUrl($checkout) : null,
+        ])->header('Cache-Control', 'no-store');
+    }
 
-            abort_if($checkout->expires_at->isPast(), 410);
+    public function confirm(YapeDemoCodeRequest $request, string $token, YapeReconciliationService $reconciliation): JsonResponse
+    {
+        $checkout = $this->checkout($token);
+        $result = $reconciliation->submitCode($checkout, $request->validated('code'));
+        $status = $result['status'] === 'paid' ? 'confirmed' : $result['status'];
 
-            $code = $request->validated('code');
-            $digest = $this->digest($token, $code);
-            if ($checkout->code_digest === null) {
-                $checkout->update(['code_digest' => $digest]);
-            }
-            abort_unless(hash_equals($checkout->code_digest, $digest), 409);
-
-            $now = now();
-            $matches = YapeTestNotice::query()
-                ->where('amount_minor', $checkout->amount_minor)
-                ->whereBetween('occurred_at', [$now->copy()->subMinutes(10)->toISOString(), $now->copy()->addMinute()->toISOString()])
-                ->lockForUpdate()
-                ->get()
-                ->filter(fn (YapeTestNotice $notice): bool => hash_equals($notice->code_digest, $this->digest($notice->id, $code)));
-
-            if ($matches->count() > 1) {
-                return response()->json(['status' => 'review']);
-            }
-            $notice = $matches->first();
-            if (! $notice) {
-                return response()->json(['status' => 'pending']);
-            }
-            if (YapeDemoPayment::query()->where('notice_id', $notice->id)->exists()) {
-                return response()->json(['status' => 'review']);
-            }
-
-            $invoice = Invoice::query()->lockForUpdate()->findOrFail($checkout->invoice_id);
-            if (! YapeDemoPayment::eligible($invoice, $checkout->explicit_demo)
-                || (int) $invoice->due_amount !== $checkout->amount_minor
-                || (int) CompanySetting::getSetting('currency', $invoice->company_id) !== (int) $invoice->currency_id) {
-                return response()->json(['status' => 'review']);
-            }
-
-            Company::query()->lockForUpdate()->findOrFail($invoice->company_id);
-            $method = PaymentMethod::query()->firstOrCreate([
-                'company_id' => $invoice->company_id,
-                'name' => 'Yape',
-                'type' => PaymentMethod::TYPE_GENERAL,
-            ]);
-            $numbering = app(PaymentNumberAssigner::class)->next(
-                new Payment,
-                (int) $invoice->company_id,
-                (int) $invoice->customer_id,
-                generateNumber: true,
-            );
-
-            $payment = app(PaymentService::class)->create([
-                'company_id' => $invoice->company_id,
-                'customer_id' => $invoice->customer_id,
-                'currency_id' => $invoice->currency_id,
-                'payment_date' => $now->toDateString(),
-                'payment_number' => $numbering->number,
-                'payment_method_id' => $method->id,
-                'amount' => $checkout->amount_minor,
-                'notes' => 'Aviso simulado de Yape. Sin transferencia de dinero.',
-            ], [['invoice_id' => $invoice->id, 'amount' => $checkout->amount_minor]]);
-
-            $checkout->update(['notice_id' => $notice->id, 'payment_id' => $payment->id]);
-
-            return response()->json(['status' => 'confirmed', 'receipt_url' => $this->receiptUrl($checkout)]);
-        }, 3);
+        return response()->json([
+            'status' => $status,
+            'payment_id' => $status === 'confirmed' ? $this->checkout($token)->payment_id : null,
+            'receipt_url' => $status === 'confirmed' ? $this->receiptUrl($this->checkout($token)) : null,
+        ])->header('Cache-Control', 'no-store');
     }
 
     public function receipt(string $token): Response
@@ -149,17 +94,12 @@ final class YapeDemoPaymentController
     private function receiptUrl(YapeDemoPayment $checkout): ?string
     {
         return $checkout->payment_id
-            ? URL::temporarySignedRoute('pgm.yape.receipt', now()->addMinutes(15), ['token' => $checkout->token])
+            ? URL::temporarySignedRoute('pgm.yape.checkout.receipt', now()->addMinutes(15), ['token' => $checkout->token])
             : null;
     }
 
     private function checkout(string $token, bool $lock = false): YapeDemoPayment
     {
         return YapeDemoPayment::query()->when($lock, fn ($query) => $query->lockForUpdate())->findOrFail($token);
-    }
-
-    private function digest(string $key, string $code): string
-    {
-        return hash_hmac('sha256', $key.':'.$code, (string) config('app.key'));
     }
 }

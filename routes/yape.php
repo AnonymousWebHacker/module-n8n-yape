@@ -2,12 +2,17 @@
 
 use Illuminate\Support\Facades\Route;
 use Modules\PaymentGatewayManager\Http\YapeDemoPaymentController;
+use Modules\PaymentGatewayManager\Http\YapePaymentNoticeController;
 use Modules\PaymentGatewayManager\Http\YapePilotSettingsController;
 use Modules\PaymentGatewayManager\Http\YapeTestNoticeController;
 
 Route::post('api/v1/payment-gateway-manager/yape/test-notices', YapeTestNoticeController::class)
     ->middleware('throttle:60,1')
     ->name('pgm.yape.test-notices');
+
+Route::post('api/v1/payment-gateway-manager/yape/notifications', YapePaymentNoticeController::class)
+    ->middleware('throttle:120,1')
+    ->name('pgm.yape.notifications');
 
 Route::prefix('api/v1/super-admin/payment-gateway-manager')
     ->middleware(['api', 'auth:sanctum', 'super-admin', 'not-managed'])
@@ -19,12 +24,25 @@ Route::prefix('api/v1/super-admin/payment-gateway-manager')
 
 Route::get('yape/assets/logo-v1.png', [YapeDemoPaymentController::class, 'logo'])->name('pgm.yape.logo');
 
+Route::prefix('yape/{token}')
+    ->where(['token' => '[A-Za-z0-9]{48}'])
+    ->middleware('web')
+    ->controller(YapeDemoPaymentController::class)
+    ->group(function (): void {
+        Route::get('/', 'show')->middleware('throttle:30,1')->name('pgm.yape.checkout.show');
+        Route::get('/status', 'status')->middleware('throttle:60,1')->name('pgm.yape.checkout.status');
+        Route::get('/recibo', 'receipt')->middleware(['signed', 'throttle:15,1'])->name('pgm.yape.checkout.receipt');
+        Route::post('/', 'confirm')->middleware('throttle:12,1')->name('pgm.yape.checkout.confirm');
+    });
+
+// Keep links already sent to customers working during rollout.
 Route::prefix('yape/demo/{token}')
     ->where(['token' => '[A-Za-z0-9]{48}'])
     ->middleware('web')
     ->controller(YapeDemoPaymentController::class)
     ->group(function (): void {
         Route::get('/', 'show')->middleware('throttle:30,1')->name('pgm.yape.demo.show');
-        Route::get('/recibo', 'receipt')->middleware(['signed', 'throttle:15,1'])->name('pgm.yape.receipt');
-        Route::post('/', 'confirm')->middleware('throttle:6,1')->name('pgm.yape.demo.confirm');
+        Route::get('/status', 'status')->middleware('throttle:60,1')->name('pgm.yape.demo.status');
+        Route::get('/recibo', 'receipt')->middleware(['signed', 'throttle:15,1'])->name('pgm.yape.demo.receipt');
+        Route::post('/', 'confirm')->middleware('throttle:12,1')->name('pgm.yape.demo.confirm');
     });
