@@ -13,6 +13,7 @@ final class YapePilotSettingsController
         $settings = YapePilotSettings::query()->find(YapePilotSettings::ID);
 
         return response()->json([
+            'receiver_company_id' => $settings?->receiver_company_id,
             'enabled' => $settings?->enabled ?? false,
             'has_token' => $settings?->token_hash !== null,
             'n8n_webhook_url' => $settings?->n8n_webhook_url,
@@ -34,6 +35,9 @@ final class YapePilotSettingsController
         $values = ['enabled' => $enabled];
         if (array_key_exists('n8n_webhook_url', $data)) {
             $values['n8n_webhook_url'] = $data['n8n_webhook_url'];
+        }
+        if (array_key_exists('receiver_company_id', $data)) {
+            $values['receiver_company_id'] = $data['receiver_company_id'];
         }
         if ($token !== null) {
             $values['token_hash'] = hash('sha256', $token);

@@ -13,8 +13,13 @@ return new class extends Migration
             $table->string('review_reason', 64)->nullable();
         });
 
+        Schema::table('pgm_yape_pilot_settings', function (Blueprint $table): void {
+            $table->unsignedInteger('receiver_company_id')->nullable();
+        });
+
         Schema::create('pgm_yape_payment_notices', function (Blueprint $table): void {
             $table->uuid('id')->primary();
+            $table->unsignedInteger('company_id');
             $table->unsignedBigInteger('amount_minor');
             $table->timestamp('occurred_at');
             $table->char('code_digest', 64);
@@ -30,6 +35,9 @@ return new class extends Migration
     public function down(): void
     {
         Schema::dropIfExists('pgm_yape_payment_notices');
+        Schema::table('pgm_yape_pilot_settings', function (Blueprint $table): void {
+            $table->dropColumn('receiver_company_id');
+        });
         Schema::table('pgm_yape_demo_payments', function (Blueprint $table): void {
             $table->dropColumn(['status', 'review_reason']);
         });

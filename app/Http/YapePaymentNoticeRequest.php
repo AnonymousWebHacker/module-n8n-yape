@@ -13,6 +13,9 @@ final class YapePaymentNoticeRequest extends FormRequest
         abort_unless($settings?->enabled && filled($settings->token_hash), 404);
         abort_unless(hash_equals($settings->token_hash, hash('sha256', $this->bearerToken() ?? '')), 401);
 
+        abort_unless($settings->receiver_company_id, 503);
+        $this->attributes->set('receiver_company_id', (int) $settings->receiver_company_id);
+
         return true;
     }
 

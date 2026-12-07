@@ -27,6 +27,8 @@ The install command applies the pending migrations. Back up the database before 
 
 The separate **n8n webhook URL** field is only for the settings page's connection test. It is not the payment-notice receiver.
 
+The payment-notice receiver is bound to one company. Set **Yape receiving company ID** in the module settings to the company whose phone sends the notices. Requests to the payment-notice endpoint return HTTP 503 until this setting is configured. Only invoices for that company are eligible for automatic reconciliation.
+
 ## Reconciliation behavior
 
 Saldar stores each Yape notice in its own database before acknowledging it. The Android `event_id` is the unique idempotency key; retrying the same event cannot create a second payment. The three-digit code is stored only as a keyed digest, never as plain text.

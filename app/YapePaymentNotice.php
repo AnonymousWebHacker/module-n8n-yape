@@ -14,6 +14,7 @@ final class YapePaymentNotice extends Model
 
     protected $fillable = [
         'id',
+        'company_id',
         'amount_minor',
         'occurred_at',
         'code_digest',
@@ -25,6 +26,6 @@ final class YapePaymentNotice extends Model
 
     protected function casts(): array
     {
-        return ['amount_minor' => 'integer', 'occurred_at' => 'datetime'];
+        return ['company_id' => 'integer', 'amount_minor' => 'integer', 'occurred_at' => 'datetime'];
     }
 }

@@ -16,9 +16,9 @@ use Modules\PaymentGatewayManager\YapePaymentNotice;
 
 final class YapeReconciliationService
 {
-    public function receiveNotice(array $data): array
+    public function receiveNotice(array $data, int $companyId): array
     {
-        return DB::transaction(function () use ($data): array {
+        return DB::transaction(function () use ($data, $companyId): array {
             $eventId = strtolower($data['event_id']);
             $occurredAt = CarbonImmutable::parse($data['occurred_at'])
                 ->setMicrosecond(0)
@@ -28,7 +28,8 @@ final class YapeReconciliationService
 
             if ($notice) {
                 abort_unless(
-                    $notice->amount_minor === (int) $data['amount_minor']
+                    $notice->company_id === $companyId
+                        && $notice->amount_minor === (int) $data['amount_minor']
                         && $notice->occurred_at?->equalTo($occurredAt)
                         && hash_equals($notice->code_digest, $codeDigest),
                     409,
@@ -36,6 +37,7 @@ final class YapeReconciliationService
             } else {
                 $notice = YapePaymentNotice::query()->create([
                     'id' => $eventId,
+                    'company_id' => $companyId,
                     'amount_minor' => (int) $data['amount_minor'],
                     'occurred_at' => $occurredAt,
                     'code_digest' => $codeDigest,
@@ -154,6 +156,7 @@ final class YapeReconciliationService
     {
         $eventTime = $notice->occurred_at;
         return YapeDemoPayment::query()
+            ->whereIn('invoice_id', Invoice::query()->select('id')->where('company_id', $notice->company_id))
             ->where('amount_minor', $notice->amount_minor)
             ->whereNotNull('code_digest')
             ->whereNull('payment_id')
@@ -176,6 +179,7 @@ final class YapeReconciliationService
         $to = $checkout->expires_at;
 
         return YapePaymentNotice::query()
+            ->where('company_id', Invoice::query()->select('company_id')->whereKey($checkout->invoice_id))
             ->where('amount_minor', $checkout->amount_minor)
             ->where('status', 'pending')
             ->whereBetween('occurred_at', [$from, $to])
@@ -193,7 +197,8 @@ final class YapeReconciliationService
         abort_if($checkout->payment_id || $notice->payment_id, 409);
 
         $invoice = Invoice::query()->lockForUpdate()->findOrFail($checkout->invoice_id);
-        if (! YapeDemoPayment::eligible($invoice, $checkout->explicit_demo)
+        if ((int) $invoice->company_id !== $notice->company_id
+            || ! YapeDemoPayment::eligible($invoice, $checkout->explicit_demo)
             || (int) $invoice->due_amount !== $checkout->amount_minor
             || (int) CompanySetting::getSetting('currency', $invoice->company_id) !== (int) $invoice->currency_id) {
             $checkout->update(['status' => 'review', 'review_reason' => 'invoice_changed']);

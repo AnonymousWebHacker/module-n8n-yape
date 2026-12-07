@@ -6,6 +6,7 @@ window.InvoiceShelf.booting((_app, router, extensions) => {
     setup() {
       const settings = ref(null)
       const enabled = ref(false)
+      const receiverCompanyId = ref('')
       const n8nWebhookUrl = ref('')
       const token = ref('')
       const busy = ref(false)
@@ -15,6 +16,7 @@ window.InvoiceShelf.booting((_app, router, extensions) => {
       function applySettings(data) {
         settings.value = data
         enabled.value = data.enabled
+        receiverCompanyId.value = data.receiver_company_id ?? ''
         n8nWebhookUrl.value = data.n8n_webhook_url ?? ''
       }
 
@@ -42,6 +44,7 @@ window.InvoiceShelf.booting((_app, router, extensions) => {
         try {
           const { data } = await extensions.client.put(endpoint, {
             enabled: enabled.value,
+            receiver_company_id: receiverCompanyId.value || null,
             n8n_webhook_url: n8nWebhookUrl.value.trim() || null,
             token: token.value || null,
           })
@@ -50,7 +53,7 @@ window.InvoiceShelf.booting((_app, router, extensions) => {
           status.value = 'Settings saved.'
         } catch (requestError) {
           const errors = requestError.response?.data?.errors
-          error.value = errors?.n8n_webhook_url?.[0] || errors?.token?.[0] || 'Could not save the n8n settings.'
+          error.value = errors?.receiver_company_id?.[0] || errors?.n8n_webhook_url?.[0] || errors?.token?.[0] || 'Could not save the n8n settings.'
         } finally {
           busy.value = false
         }
@@ -117,6 +120,14 @@ window.InvoiceShelf.booting((_app, router, extensions) => {
           h('label', { class: 'block space-y-1 text-sm text-heading' }, [
             h('span', 'Saldar payment-notice URL'),
             h('input', { class: 'block w-full rounded-md', readonly: true, value: settings.value.webhook_url }),
+          ]),
+          h('label', { class: 'block space-y-1 text-sm text-heading' }, [
+            h('span', 'Yape receiving company ID'),
+            h('input', {
+              class: 'block w-full rounded-md', type: 'number', min: 1,
+              value: receiverCompanyId.value, disabled: busy.value,
+              onInput: (event) => { receiverCompanyId.value = event.target.value },
+            }),
           ]),
           h('label', { class: 'flex items-center gap-2 text-sm text-heading' }, [
             h('input', { type: 'checkbox', checked: enabled.value, disabled: busy.value, onChange: (event) => { enabled.value = event.target.checked } }),
