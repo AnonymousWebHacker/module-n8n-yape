@@ -98,9 +98,7 @@
                 <figure>
                     <img src="{{ $qr }}" width="240" height="240" alt="QR de Yape de la empresa">
                     <figcaption>QR de Yape de la empresa</figcaption>
-                    @if ($hasCompanyQr)
-                        <p class="hint">Escanea el QR con Yape y realiza el pago por el monto indicado.</p>
-                    @endif
+                    <p class="hint">Escanea el QR con Yape y realiza el pago por el monto indicado.</p>
                 </figure>
             </section>
             <form class="section form-panel" method="post" action="{{ route('pgm.yape.checkout.confirm', ['token' => $checkout->token]) }}">
