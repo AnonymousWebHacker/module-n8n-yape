@@ -58,7 +58,8 @@ final class PaymentGatewayManagerServiceProvider extends ModuleServiceProvider
 
             $checkout = YapeDemoPayment::query()->where('invoice_id', $current->id)->first();
             $link = $checkout ? route('pgm.yape.checkout.show', ['token' => $checkout->token]) : null;
-            if (filled($current->payment_link) && $current->payment_link !== $link) {
+            $legacyLink = $checkout ? route('pgm.yape.demo.show', ['token' => $checkout->token]) : null;
+            if (filled($current->payment_link) && ! in_array($current->payment_link, [$link, $legacyLink], true)) {
                 return null;
             }
 
