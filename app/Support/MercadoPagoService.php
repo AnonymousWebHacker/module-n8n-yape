@@ -166,6 +166,11 @@ final class MercadoPagoService
             abort_unless($this->eligible($invoice), 422);
             $connection = $this->connection((int) $invoice->company_id);
             abort_unless($connection && (bool) $connection->live === $this->live(), 409);
+            if (! $this->live()) {
+                $verified = DB::table(self::CHECKOUTS)->where('invoice_id', $invoice->id)
+                    ->where('live', false)->where('status', 'test_verified')->exists();
+                abort_if($verified, 409, 'Esta factura ya tiene un pago de prueba verificado.');
+            }
             $existing = DB::table(self::CHECKOUTS)->where('invoice_id', $invoice->id)->where('status', 'pending')
                 ->where('live', $this->live())->where('expires_at', '>', now())->first();
             if ($existing) {

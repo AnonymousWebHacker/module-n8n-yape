@@ -183,6 +183,7 @@ final class MercadoPagoFeatureTest extends TestCase
             'total_amount' => '60.00', 'total_paid_amount' => '60.00',
         ];
         Http::fake([$ordersUrl.'/'.$orderId => Http::sequence()
+            ->push(array_replace($approved, ['external_reference' => 'another-invoice']))
             ->push(array_replace($approved, ['user_id' => '451129']))
             ->push(array_replace($approved, ['status' => 'processing']))
             ->push($approved)
@@ -192,6 +193,9 @@ final class MercadoPagoFeatureTest extends TestCase
         $url = self::API.'/notifications?data.id='.$orderId;
         $body = ['type' => 'order', 'user_id' => 391087];
         $headers = ['x-request-id' => 'req-001', 'x-signature' => 'ts=1797000010,v1='.$signature];
+        $this->postJson($url, $body, array_replace($headers, ['x-request-id' => 'req-invalid']))->assertUnauthorized();
+        Http::assertNothingSent();
+        $this->postJson($url, $body, $headers)->assertOk();
         $this->postJson($url, $body, $headers)->assertOk();
         $this->postJson($url, $body, $headers)->assertOk();
         $this->assertSame(6000, (int) $invoice->fresh()->due_amount);
@@ -202,6 +206,8 @@ final class MercadoPagoFeatureTest extends TestCase
             $this->assertDatabaseHas(MercadoPagoService::CHECKOUTS, [
                 'order_id' => $orderId, 'status' => 'test_verified', 'payment_id' => null,
             ]);
+            $this->postJson($checkoutPath)->assertConflict();
+            $this->assertSame(1, DB::table(MercadoPagoService::CHECKOUTS)->where('invoice_id', $invoice->id)->count());
             return;
         }
 
