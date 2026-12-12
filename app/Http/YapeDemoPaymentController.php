@@ -2,7 +2,6 @@
 
 namespace Modules\PaymentGatewayManager\Http;
 
-use App\Domains\Accounts\Models\CompanySetting;
 use App\Domains\Receivables\Models\Payment;
 use App\Domains\Sales\Models\Invoice;
 use Illuminate\Http\JsonResponse;
@@ -36,12 +35,13 @@ final class YapeDemoPaymentController
             'Usa el enlace del correo más reciente de la factura.',
         );
 
-        $companyQr = CompanySetting::getSetting('module.payment-gateway-manager.yape_qr', $invoice->company_id);
-        $hasCompanyQr = is_string($companyQr)
-            && preg_match('~\Adata:image/(?:png|jpeg);base64,[A-Za-z0-9+/]+={0,2}\z~', $companyQr) === 1;
-
-        abort_unless($hasCompanyQr || $settled || $checkout->payment_id, 503, 'La empresa todavía no configuró su QR de Yape.');
-        $qr = $hasCompanyQr ? $companyQr : null;
+        $qr = YapeDemoPayment::companyQr((int) $invoice->company_id);
+        // Verify the exact QR we send, not a second read of mutable settings.
+        abort_if(! $settled && ! $checkout->payment_id && $checkout->qr_binding !== null
+            && (! YapeDemoPayment::companyReceiverActive((int) $invoice->company_id)
+                || $qr === null || ! hash_equals($checkout->qr_binding, hash('sha256', $qr))),
+            410, 'Este enlace ya no está activo. Pide un nuevo enlace al negocio.');
+        abort_unless($qr !== null || $settled || $checkout->payment_id, 503, 'La empresa todavía no configuró su QR de Yape.');
 
         return response()->view('pgm::yape-demo', [
             'checkout' => $checkout,

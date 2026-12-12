@@ -87,7 +87,8 @@ final class YapeReconciliationService
             if ($checkout->payment_id) {
                 return ['status' => 'paid', 'payment_id' => $checkout->payment_id];
             }
-            abort_if($checkout->expires_at->isPast(), 410);
+            $invoice = Invoice::query()->findOrFail($checkout->invoice_id);
+            abort_if($checkout->expires_at->isPast() || ! $checkout->destinationMatches((int) $invoice->company_id), 410);
 
             $checkout->update([
                 'code_digest' => $this->digest($checkout->token, $code),
@@ -142,7 +143,8 @@ final class YapeReconciliationService
         if ((int) $invoice->due_amount <= 0) {
             return 'paid';
         }
-        if ((int) $invoice->due_amount !== $checkout->amount_minor) {
+        if (! $checkout->destinationMatches((int) $invoice->company_id)
+            || (int) $invoice->due_amount !== $checkout->amount_minor) {
             return 'review';
         }
         if ($checkout->expires_at->isPast() && ! $checkout->code_digest) {
@@ -197,7 +199,8 @@ final class YapeReconciliationService
         abort_if($checkout->payment_id || $notice->payment_id, 409);
 
         $invoice = Invoice::query()->lockForUpdate()->findOrFail($checkout->invoice_id);
-        if ((int) $invoice->company_id !== $notice->company_id
+        if (! $checkout->destinationMatches((int) $invoice->company_id)
+            || (int) $invoice->company_id !== $notice->company_id
             || ! YapeDemoPayment::eligible($invoice, $checkout->explicit_demo)
             || (int) $invoice->due_amount !== $checkout->amount_minor
             || (int) CompanySetting::getSetting('currency', $invoice->company_id) !== (int) $invoice->currency_id) {

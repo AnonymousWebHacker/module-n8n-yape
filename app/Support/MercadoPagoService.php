@@ -1,0 +1,328 @@
+<?php
+
+namespace Modules\PaymentGatewayManager\Support;
+
+use App\Domains\Accounts\Models\Company;
+use App\Domains\Accounts\Models\CompanySetting;
+use App\Domains\Receivables\Application\PaymentService;
+use App\Domains\Receivables\Contracts\PaymentNumberAssigner;
+use App\Domains\Receivables\Models\Payment;
+use App\Domains\Receivables\Models\PaymentMethod;
+use App\Domains\Sales\Models\Invoice;
+use Carbon\Carbon;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
+use Modules\PaymentGatewayManager\YapeDemoPayment;
+
+final class MercadoPagoService
+{
+    public const CONNECTIONS = 'pgm_mp_connections';
+    public const STATES = 'pgm_mp_oauth_states';
+    public const CHECKOUTS = 'pgm_mp_checkouts';
+    private const API = 'https://api.mercadopago.com';
+
+    public function configured(): bool
+    {
+        $uri = parse_url((string) $this->setting('redirect_uri'));
+        return filled($this->setting('client_id')) && filled($this->setting('client_secret'))
+            && filled($this->setting('webhook_secret')) && is_array($uri)
+            && ($uri['scheme'] ?? null) === 'https' && filled($uri['host'] ?? null)
+            && ($uri['path'] ?? null) === '/payment-gateways/mercado-pago/callback'
+            && ! isset($uri['query']) && ! isset($uri['fragment'])
+            && ! isset($uri['user']);
+    }
+
+    public function live(): bool
+    {
+        return $this->setting('live') === true;
+    }
+
+    public function setting(string $name): mixed
+    {
+        return config('pgm-mercado-pago.'.$name);
+    }
+
+    public function oauthUrl(int $company, int $user): string
+    {
+        abort_unless($this->configured(), 503);
+        $state = Str::random(64);
+        $verifier = $this->setting('pkce') === true ? Str::random(80) : null;
+        DB::table(self::STATES)->where('expires_at', '<', now())->delete();
+        DB::table(self::STATES)->insert([
+            'state_hash' => hash('sha256', $state), 'company_id' => $company, 'user_id' => $user,
+            'expires_at' => now()->addMinutes(10), 'verifier' => $verifier === null ? null : Crypt::encryptString($verifier),
+        ]);
+        $query = [
+            'response_type' => 'code', 'client_id' => (string) $this->setting('client_id'),
+            'platform_id' => 'mp', 'state' => $state, 'redirect_uri' => $this->setting('redirect_uri'),
+        ];
+        if ($verifier !== null) {
+            $query['code_challenge_method'] = 'S256';
+            $query['code_challenge'] = rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');
+        }
+        return 'https://auth.mercadopago.com.pe/authorization?'.http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+    }
+
+    public function consumeState(string $state, int $user): object
+    {
+        abort_unless(preg_match('/\A[A-Za-z0-9]{64}\z/', $state), 403);
+        return DB::transaction(function () use ($state, $user): object {
+            $query = DB::table(self::STATES)->where('state_hash', hash('sha256', $state));
+            $row = $query->lockForUpdate()->first();
+            abort_unless($row && (int) $row->user_id === $user && Carbon::parse($row->expires_at)->isFuture(), 403);
+            $query->delete();
+            return $row;
+        }, 3);
+    }
+
+    public function connect(object $state, string $code, int $user): void
+    {
+        abort_unless($this->configured() && strlen($code) <= 512, 503);
+        $values = [
+            'grant_type' => 'authorization_code', 'code' => $code,
+            'redirect_uri' => $this->setting('redirect_uri'),
+        ];
+        if (! $this->live()) {
+            $values['test_token'] = 'true';
+        }
+        if ($state->verifier !== null) {
+            $values['code_verifier'] = Crypt::decryptString($state->verifier);
+        }
+        $token = $this->exchange($values);
+        DB::transaction(function () use ($state, $token, $user): void {
+            $company = Company::query()->lockForUpdate()->findOrFail($state->company_id);
+            abort_unless((int) $company->owner_id === $user, 403);
+            $previous = $this->connection((int) $company->id);
+            abort_if($previous && $previous->merchant_id !== $token['merchant_id'], 409, 'Desconecta la cuenta anterior antes de conectar otra.');
+            abort_if(DB::table(self::CONNECTIONS)->where('merchant_id', $token['merchant_id'])->where('company_id', '!=', $company->id)->exists(), 409);
+            DB::table(self::CONNECTIONS)->upsert([['company_id' => $company->id, 'created_at' => now()] + $token], ['company_id'], array_keys($token));
+        }, 3);
+    }
+
+    public function disconnect(int $companyId, int $user): void
+    {
+        DB::transaction(function () use ($companyId, $user): void {
+            $company = Company::query()->lockForUpdate()->findOrFail($companyId);
+            abort_unless((int) $company->owner_id === $user, 403);
+            DB::table(self::STATES)->where('company_id', $companyId)->delete();
+            DB::table(self::CONNECTIONS)->where('company_id', $companyId)->delete();
+            DB::table(self::CHECKOUTS)->where('company_id', $companyId)->where('status', 'pending')->update(['status' => 'review', 'updated_at' => now()]);
+        }, 3);
+    }
+
+    public function connection(int $company): ?object
+    {
+        return DB::table(self::CONNECTIONS)->where('company_id', $company)->first();
+    }
+
+    private function exchange(array $data): array
+    {
+        $response = Http::asJson()->acceptJson()->timeout(8)->withOptions(['allow_redirects' => false])->post(self::API.'/oauth/token', [
+            'client_id' => (string) $this->setting('client_id'), 'client_secret' => (string) $this->setting('client_secret'),
+        ] + $data);
+        $payload = $response->json();
+        abort_unless($response->successful() && is_array($payload), 502, 'No se pudo autorizar la conexión.');
+        $merchant = $this->id($payload['user_id'] ?? null);
+        $seconds = filter_var($payload['expires_in'] ?? null, FILTER_VALIDATE_INT);
+        $mode = $payload['live_mode'] ?? null;
+        abort_unless($merchant && $seconds > 0 && $seconds <= 366 * 86400 && $mode === $this->live() && is_string($payload['access_token'] ?? null)
+            && strlen($payload['access_token']) >= 12 && is_string($payload['refresh_token'] ?? null)
+            && strlen($payload['refresh_token']) >= 12, 502, 'Mercado Pago devolvió una autorización incompatible.');
+        return [
+            'merchant_id' => $merchant, 'live' => $mode,
+            'access_token' => Crypt::encryptString($payload['access_token']),
+            'refresh_token' => Crypt::encryptString($payload['refresh_token']),
+            'expires_at' => now()->addSeconds($seconds), 'updated_at' => now(),
+        ];
+    }
+
+    private function access(int $company, string $merchant): string
+    {
+        return DB::transaction(function () use ($company, $merchant): string {
+            $query = DB::table(self::CONNECTIONS)->where('company_id', $company)->where('merchant_id', $merchant);
+            $connection = $query->lockForUpdate()->first();
+            abort_unless($connection && (bool) $connection->live === $this->live(), 409);
+            if (Carbon::parse($connection->expires_at)->gt(now()->addMinute())) {
+                return Crypt::decryptString($connection->access_token);
+            }
+            $next = $this->exchange(['grant_type' => 'refresh_token', 'refresh_token' => Crypt::decryptString($connection->refresh_token)]);
+            abort_unless($next['merchant_id'] === $merchant, 502);
+            $query->update($next);
+            return Crypt::decryptString($next['access_token']);
+        }, 3);
+    }
+
+    public function createCheckout(Invoice $invoice): string
+    {
+        abort_unless($this->configured(), 503);
+        $checkout = DB::transaction(function () use ($invoice): object {
+            $invoice = Invoice::query()->lockForUpdate()->findOrFail($invoice->id);
+            abort_unless($this->eligible($invoice), 422);
+            $connection = $this->connection((int) $invoice->company_id);
+            abort_unless($connection && (bool) $connection->live === $this->live(), 409);
+            $existing = DB::table(self::CHECKOUTS)->where('invoice_id', $invoice->id)->where('status', 'pending')
+                ->where('expires_at', '>', now())->first();
+            if ($existing) {
+                abort_unless($existing->checkout_url && (int) $existing->amount_minor === (int) $invoice->due_amount
+                    && $existing->merchant_id === $connection->merchant_id && (bool) $existing->live === $this->live(), 409, 'Ya existe un cobro pendiente que debe revisarse.');
+                return $existing;
+            }
+            abort_if(YapeDemoPayment::query()->where('invoice_id', $invoice->id)->whereNull('payment_id')
+                ->where(fn ($query) => $query->where('expires_at', '>', now())->orWhereNotNull('code_digest'))
+                ->exists(), 409, 'Ya existe un cobro Yape pendiente para esta factura.');
+            $values = [
+                'reference' => Str::random(48), 'company_id' => $invoice->company_id, 'invoice_id' => $invoice->id,
+                'merchant_id' => $connection->merchant_id, 'amount_minor' => (int) $invoice->due_amount,
+                'live' => $this->live(), 'checkout_url' => null, 'status' => 'pending',
+                'expires_at' => now()->addDay(), 'created_at' => now(), 'updated_at' => now(),
+            ];
+            DB::table(self::CHECKOUTS)->insert($values);
+            return (object) $values;
+        }, 3);
+        if ($checkout->checkout_url) {
+            return $checkout->checkout_url;
+        }
+        $access = $this->access((int) $checkout->company_id, $checkout->merchant_id);
+        $response = Http::acceptJson()->withToken($access)->timeout(8)->withOptions(['allow_redirects' => false])->post(self::API.'/checkout/preferences', [
+            'external_reference' => $checkout->reference,
+            'items' => [['title' => 'Factura de Saldar', 'quantity' => 1, 'currency_id' => 'PEN', 'unit_price' => (int) $checkout->amount_minor / 100]],
+            'expires' => true,
+            'expiration_date_from' => Carbon::parse($checkout->created_at)->toIso8601String(),
+            'expiration_date_to' => Carbon::parse($checkout->expires_at)->toIso8601String(),
+        ]);
+        $url = $response->json('init_point');
+        $preference = $response->json('id');
+        abort_unless($response->successful() && $this->isCheckoutUrl($url) && is_string($preference) && strlen($preference) <= 255, 502);
+        $updated = DB::table(self::CHECKOUTS)->where('reference', $checkout->reference)->where('status', 'pending')
+            ->update(['checkout_url' => $url, 'preference_id' => $preference, 'updated_at' => now()]);
+        abort_unless($updated === 1, 409);
+        return $url;
+    }
+
+    private function isCheckoutUrl(mixed $url): bool
+    {
+        if (! is_string($url)) {
+            return false;
+        }
+        $parts = parse_url($url);
+        return is_array($parts) && ($parts['scheme'] ?? '') === 'https'
+            && in_array($parts['host'] ?? '', ['www.mercadopago.com.pe', 'mercadopago.com.pe'], true)
+            && ! isset($parts['user']) && ! isset($parts['port'])
+            && preg_match('~\A/(?:mpe/)?checkout/~', $parts['path'] ?? '') === 1;
+    }
+
+    public function signed(string $payment, string $requestId, string $signature): bool
+    {
+        $secret = (string) $this->setting('webhook_secret');
+        if ($secret === '' || ! $this->id($payment) || ! preg_match('/\A[A-Za-z0-9._-]{1,128}\z/', $requestId)) {
+            return false;
+        }
+        $parts = [];
+        foreach (explode(',', $signature) as $pair) {
+            $entry = explode('=', trim($pair), 2);
+            if (count($entry) === 2) {
+                $parts[$entry[0]] = $entry[1];
+            }
+        }
+        if (! preg_match('/\A\d{10}(?:\d{3})?\z/', $parts['ts'] ?? '') || ! preg_match('/\A[0-9a-f]{64}\z/', $parts['v1'] ?? '')) {
+            return false;
+        }
+        return hash_equals(hash_hmac('sha256', 'id:'.$payment.';request-id:'.$requestId.';ts:'.$parts['ts'].';', $secret), $parts['v1']);
+    }
+
+    public function reconcile(string $id, string $merchant): void
+    {
+        if (! $this->configured() || ! $this->live() || ! $this->id($merchant)) {
+            return;
+        }
+        $connection = DB::table(self::CONNECTIONS)->where('merchant_id', $merchant)->where('live', true)->first();
+        if (! $connection) {
+            return;
+        }
+        $response = Http::acceptJson()->withToken($this->access((int) $connection->company_id, $merchant))
+            ->timeout(8)->withOptions(['allow_redirects' => false])->get(self::API.'/v1/payments/'.$id);
+        if ($response->status() === 404) {
+            return;
+        }
+        abort_unless($response->successful(), 503);
+        $payload = $response->json();
+        $reference = $payload['external_reference'] ?? null;
+        if (! is_string($reference) || ! preg_match('/\A[A-Za-z0-9]{48}\z/', $reference)
+            || $this->id($payload['id'] ?? null) !== $id
+            || $this->id($payload['collector_id'] ?? null) !== $merchant || ($payload['live_mode'] ?? null) !== true) {
+            return;
+        }
+        DB::transaction(function () use ($connection, $reference, $id, $payload): void {
+            $query = DB::table(self::CHECKOUTS)->where('reference', $reference)->where('company_id', $connection->company_id)->where('merchant_id', $connection->merchant_id)->where('live', true);
+            $checkout = $query->lockForUpdate()->first();
+            if (! $checkout) {
+                return;
+            }
+            $status = $payload['status'] ?? null;
+            if ($checkout->status === 'paid' && (
+                ($checkout->provider_payment_id === $id && (
+                    in_array($status, ['refunded', 'charged_back'], true)
+                    || (float) ($payload['transaction_amount_refunded'] ?? 0) > 0
+                )) || ($checkout->provider_payment_id !== $id && $status === 'approved')
+            )) {
+                $query->update(['status' => 'review', 'updated_at' => now()]);
+                return;
+            }
+            if ($checkout->status !== 'pending' || $status !== 'approved') {
+                return;
+            }
+            $invoice = Invoice::query()->lockForUpdate()->findOrFail($checkout->invoice_id);
+            if ((int) $invoice->company_id !== (int) $checkout->company_id || ! $this->eligible($invoice)
+                || (int) $invoice->due_amount !== (int) $checkout->amount_minor
+                || ($payload['currency_id'] ?? null) !== 'PEN'
+                || $this->minor($payload['transaction_amount'] ?? null) !== (int) $checkout->amount_minor
+                || (float) ($payload['transaction_amount_refunded'] ?? 0) > 0) {
+                $query->update(['status' => 'review', 'updated_at' => now()]);
+                return;
+            }
+            try {
+                $approvedAt = Carbon::parse($payload['date_approved'] ?? now());
+            } catch (\Exception) {
+                $query->update(['status' => 'review', 'updated_at' => now()]);
+                return;
+            }
+            Company::query()->lockForUpdate()->findOrFail($invoice->company_id);
+            if (! DB::table(self::CONNECTIONS)->where('company_id', $invoice->company_id)->where('merchant_id', $checkout->merchant_id)->exists()) {
+                return;
+            }
+            $method = PaymentMethod::query()->firstOrCreate(['company_id' => $invoice->company_id, 'name' => 'Mercado Pago', 'type' => PaymentMethod::TYPE_GENERAL]);
+            $numbering = app(PaymentNumberAssigner::class)->next(new Payment, (int) $invoice->company_id, (int) $invoice->customer_id, generateNumber: true);
+            $payment = app(PaymentService::class)->create([
+                'company_id' => $invoice->company_id, 'customer_id' => $invoice->customer_id, 'currency_id' => $invoice->currency_id,
+                'payment_date' => $approvedAt->toDateString(), 'payment_number' => $numbering->number,
+                'payment_method_id' => $method->id, 'amount' => $checkout->amount_minor, 'notes' => 'Mercado Pago: '.$id,
+            ], [['invoice_id' => $invoice->id, 'amount' => $checkout->amount_minor]]);
+            $query->update(['provider_payment_id' => $id, 'payment_id' => $payment->id, 'status' => 'paid', 'updated_at' => now()]);
+        }, 3);
+    }
+
+    private function eligible(Invoice $invoice): bool
+    {
+        return in_array($invoice->status, [Invoice::STATUS_SENT, Invoice::STATUS_VIEWED], true)
+            && ! $invoice->isCreditNote() && $invoice->due_amount > 0 && $invoice->currency?->code === 'PEN'
+            && (int) CompanySetting::getSetting('currency', $invoice->company_id) === (int) $invoice->currency_id;
+    }
+
+    private function minor(mixed $value): ?int
+    {
+        if (! is_string($value) && ! is_int($value) && ! is_float($value)) {
+            return null;
+        }
+        if (! preg_match('/\A(\d{1,10})(?:\.(\d{1,2}))?\z/', (string) $value, $parts)) {
+            return null;
+        }
+        return (int) $parts[1] * 100 + (int) str_pad($parts[2] ?? '', 2, '0');
+    }
+
+    private function id(mixed $value): ?string
+    {
+        return (is_string($value) || is_int($value)) && preg_match('/\A[1-9]\d{0,30}\z/', (string) $value) ? (string) $value : null;
+    }
+}

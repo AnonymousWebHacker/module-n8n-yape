@@ -2,32 +2,33 @@
     "title": "Pasarelas de pago",
     "page": "configure-n8n",
     "page_label": "Configurar Yape y n8n",
-    "long_description": "Vincula las pasarelas de pago de tu negocio con Saldar para asociar cobros a sus facturas y saber cuáles siguen pendientes. Los fondos llegan a la cuenta del negocio, no a Saldar. Integrada: Yape mediante n8n. Siguiente integración: Mercado Pago. Por evaluar: Culqi. Solo puedes configurar las integraciones que ya están disponibles.",
+    "long_description": "Configura las pasarelas de tu negocio en Ajustes de empresa. Yape y Plin reciben avisos de la app mediante n8n. Mercado Pago puede conectarse por OAuth cuando se configure la aplicación de Saldar. Los fondos llegan a la cuenta del negocio.",
     "highlights": [
-        "Integrada: Yape mediante n8n, con conciliación de facturas en soles.",
-        "Por implementar: Mercado Pago Checkout Pro, con una cuenta por empresa.",
-        "Por evaluar: CulqiOnline. Todavía no se puede conectar."
+        "Yape por notificaciones: conciliación por código, monto y empresa.",
+        "Plin por notificaciones: recepción y revisión; no marca facturas como pagadas automáticamente.",
+        "Mercado Pago Checkout Pro: conexión OAuth por empresa; requiere configurar la app de Saldar.",
+        "Culqi: por evaluar. Aún no se puede conectar."
     ],
     "faq": [
         {
             "question": "¿Qué pasarelas puedo usar ahora?",
-            "answer": "Puedes configurar Yape mediante n8n y un teléfono que envíe los avisos. Mercado Pago Checkout Pro es la siguiente integración prevista. CulqiOnline está por evaluar. Ninguna de las dos está habilitada todavía."
+            "answer": "Yape permite conciliar y Plin permite revisar los avisos. Mercado Pago requiere configurar la app de Saldar en el servidor. Culqi todavía no está disponible."
         },
         {
             "question": "¿Dónde se configura Yape?",
-            "answer": "En Administración → Ajustes → Payment Gateway Manager, o desde el botón Configurar Yape y n8n de esta ficha. La configuración actual del receptor se vincula a una empresa."
+            "answer": "En Ajustes de empresa → Pasarelas de pago encontrarás la URL y el token de tu receptor. Configura el QR en el perfil de la empresa. El receptor piloto global anterior sigue disponible por separado."
         },
         {
             "question": "¿Quién recibe el dinero?",
-            "answer": "El pago llega a la cuenta receptora de Yape del negocio. Saldar registra el pago en la factura; no recibe ni custodia los fondos."
+            "answer": "Los fondos llegan a la cuenta receptora del negocio. Saldar registra o muestra el estado de los cobros; no custodia el dinero."
         },
         {
             "question": "¿Cómo se vincula un pago con su factura?",
             "answer": "Saldar comprueba el código de operación, el importe en soles y el intervalo del cobro. Si faltan datos o hay más de una coincidencia, la factura no se marca como pagada automáticamente."
         },
         {
-            "question": "¿Dónde irá el token de Mercado Pago?",
-            "answer": "En el piloto se prevé que cada empresa conecte su propia cuenta desde Ajustes de empresa → Pasarelas de pago. No se usará el token del receptor Yape/n8n ni un token global de Saldar. No introduzcas claves de Mercado Pago en los ajustes actuales."
+            "question": "¿Tengo que pegar un token de Mercado Pago?",
+            "answer": "No. Cuando se habilite la aplicación de Saldar, pulsa Conectar Mercado Pago y autoriza desde tu cuenta. No uses la página de ajustes globales de n8n para esta conexión."
         },
         {
             "question": "¿Qué pasa si el aviso de Yape llega tarde?",

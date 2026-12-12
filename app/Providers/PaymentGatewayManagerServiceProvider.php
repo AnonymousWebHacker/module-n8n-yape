@@ -19,6 +19,12 @@ final class PaymentGatewayManagerServiceProvider extends ModuleServiceProvider
 
     protected string $nameLower = 'paymentgatewaymanager';
 
+    public function register(): void
+    {
+        parent::register();
+        $this->mergeConfigFrom(module_path($this->name, 'config/mercado-pago.php'), 'pgm-mercado-pago');
+    }
+
     public function boot(): void
     {
         parent::boot();
@@ -26,6 +32,8 @@ final class PaymentGatewayManagerServiceProvider extends ModuleServiceProvider
         $this->commands([YapeDemoLink::class]);
 
         $this->loadRoutesFrom(module_path($this->name, 'routes/yape.php'));
+        $this->loadRoutesFrom(module_path($this->name, 'routes/wallet-checkout.php'));
+        $this->loadRoutesFrom(module_path($this->name, 'routes/mercado-pago.php'));
         Event::listen('invoiceshelf.invoice.preparing-payment-email', $this->preparePaymentEmail(...));
         Event::listen('invoiceshelf.invoice.previewing-payment-email', fn (Invoice $invoice, array $envelope): ?string => $this->preparePaymentEmail($invoice, $envelope, preview: true));
         Registry::registerScript('payment-gateway-manager', module_path($this->name, 'dist/init.js'));
@@ -63,7 +71,7 @@ final class PaymentGatewayManagerServiceProvider extends ModuleServiceProvider
                 return null;
             }
 
-            if ($checkout?->payment_id) {
+            if ($checkout?->payment_id || $checkout?->qr_binding !== null) {
                 return null;
             }
 

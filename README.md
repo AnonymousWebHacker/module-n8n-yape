@@ -11,7 +11,7 @@ Run from the InvoiceShelf root, assuming the ZIP is in `/tmp` and the applicatio
 ```bash
 sudo -u www-data -- mkdir -p Modules
 sudo -u www-data -- unzip -o /tmp/PaymentGatewayManager.zip -d Modules
-sudo -u www-data -- php artisan install:module PaymentGatewayManager 1.2.0
+sudo -u www-data -- php artisan install:module PaymentGatewayManager 1.3.0
 ```
 
 The install command applies the pending migrations. Back up the database before updating a production instance.
@@ -77,3 +77,45 @@ With the host email integration installed, configure `YAPE_EMAIL_PILOT_COMPANY_I
 Checkout links expire after 24 hours for a new code submission. A code already submitted before expiry can continue waiting for a delayed phone notification. Older `/yape/demo/…` links remain routable during rollout; newly generated links use `/yape/…`.
 
 The receiver relies on the configured Android notification forwarder and n8n workflow; it is not a direct Yape/BCP bank API. Keep the receiver token private and restrict the Android app to the Yape notification source.
+
+## Company payment gateways
+
+Open **Company Settings → Payment gateways** as the owner. This is separate from the legacy global n8n page. Upgrade the package and apply the module migrations in a staging environment before production. This package does not activate a receiver or live Mercado Pago by default.
+
+### Yape and Plin through Android and n8n
+
+1. Generate the company receiver token in **Payment gateways**, copy it into an n8n credential, then activate the receiver. The token is displayed once. Use a separate receiving configuration per company; never route multiple merchants through the same webhook credential.
+2. The Android forwarder posts to n8n. Keep its existing device authentication. Check the configured device and allowed **receiving** app, reject test/non-payment/ambiguous notices, and normalize the event before sending it to the company's Saldar webhook. The payload from Android is not itself a payment event accepted by the new Saldar endpoint.
+3. Send the company-specific URL a JSON POST with `Authorization: Bearer <company receiver token>`:
+
+```json
+{
+  "provider": "yape",
+  "event_id": "8c9bebf7-1d80-49ada-9319-c6d7328d51be",
+  "occurred_at": "2026-12-12T19:00:00Z",
+  "amount_minor": 6000,
+  "currency": "PEN",
+  "payment_code": "047"
+}
+```
+
+For a verified Plin receiving notification use `"provider":"plin"`, omit `payment_code` and optionally pass `operation_reference`. Configure and verify the parser using genuine examples from the merchant's receiving bank/device before relying on it. The payer's wallet or a shared QR does not identify the receiving app. Do not infer a payment from arbitrary text; do not forward notification text, personal identifiers, or images to this endpoint. Configure n8n to avoid storing sensitive execution payloads. Return `{"status":"accepted","event_id":"<original Android event_id>"}` with HTTP 200 to Android only after Saldar's durable 202 acknowledgment for that ID; a successful delivery is not payment confirmation.
+
+With the receiving QR set in the company's profile, owners can generate a private Yape link from a sent PEN invoice, then copy/share it. Newly generated company links are bound to the configured QR; replacing or removing that QR does not silently redirect an already-issued link. Check the QR belongs to the merchant before sending it to customers. Existing pilot links are unchanged. Yape matches the code, amount and time for the same company. Plin notices are deduplicated and listed for a human to review; they are not automatically linked to an invoice or marked as paid. No live device/bank notification is required by the tests, and a simulated event must not be submitted to a live receiver.
+
+### Mercado Pago via OAuth
+
+Register one Checkout Pro integration belonging to Saldar before enabling the button. Keep the provider credentials out of the frontend and Git. Set the following **server-only** variables and regenerate the normal Laravel config cache if used:
+
+```dotenv
+MERCADO_PAGO_CLIENT_ID=
+MERCADO_PAGO_CLIENT_SECRET=
+MERCADO_PAGO_REDIRECT_URI=https://your-saldar.example/payment-gateways/mercado-pago/callback
+MERCADO_PAGO_WEBHOOK_SECRET=
+MERCADO_PAGO_LIVE=false
+MERCADO_PAGO_PKCE=false
+```
+
+Register the exact HTTPS callback URL in Mercado Pago, and configure the app to send **Payments** webhooks to `https://your-saldar.example/api/v1/payment-gateway-manager/mercado-pago/notifications`. Use the webhook signing secret from that app; turn on PKCE here only when enabled in its provider settings. Confirm provider eligibility before live multi-merchant rollout. The owner then clicks **Connect Mercado Pago**, signs in on Mercado Pago's site and authorizes their own account. The instance administrator does not supply a merchant token per company; authorization is exchanged server-side and stored encrypted per merchant.
+
+Generate the link from a sent, unpaid PEN invoice. It is bound to the merchant, amount and invoice reference and does not overwrite an existing invoice link. Test mode does not mark real invoices paid. Before changing to live, create a test buyer/payment and verify redirect, webhook, currency/amount checks, tenant isolation and duplicate notifications. If a payment is reversed or inconsistent, review the provider transaction and accounting entry before changing a recorded payment manually. Do not share two active payment links for the same invoice. Never put actual payments through automated tests.

@@ -1,10 +1,25 @@
 <?php
 
 use Illuminate\Support\Facades\Route;
+use Modules\PaymentGatewayManager\Http\CompanyWalletNotificationController;
 use Modules\PaymentGatewayManager\Http\YapeDemoPaymentController;
 use Modules\PaymentGatewayManager\Http\YapePaymentNoticeController;
 use Modules\PaymentGatewayManager\Http\YapePilotSettingsController;
 use Modules\PaymentGatewayManager\Http\YapeTestNoticeController;
+
+Route::prefix('api/v1/payment-gateway-manager/notifications')
+    ->middleware(['api', 'auth:sanctum', 'company'])
+    ->controller(CompanyWalletNotificationController::class)
+    ->group(function (): void {
+        Route::get('settings', 'show');
+        Route::put('settings', 'update')->middleware('throttle:10,1');
+        Route::get('review', 'review');
+    });
+
+Route::post('api/v1/payment-gateway-manager/notifications/{receiverKey}', [CompanyWalletNotificationController::class, 'receive'])
+    ->where('receiverKey', '[A-Za-z0-9]{48}')
+    ->middleware(['api', 'throttle:120,1'])
+    ->name('pgm.wallet.notifications');
 
 Route::post('api/v1/payment-gateway-manager/yape/test-notices', YapeTestNoticeController::class)
     ->middleware('throttle:60,1')
