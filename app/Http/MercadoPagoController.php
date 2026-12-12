@@ -78,16 +78,25 @@ final class MercadoPagoController
 
     public function webhook(Request $request): JsonResponse
     {
-        $payment = $request->query('data_id') ?? $request->query('data.id');
-        $merchant = $request->input('user_id');
-        if ($request->input('type') !== 'payment') {
+        $type = $request->input('type');
+        if (! in_array($type, ['payment', 'order'], true)) {
             return response()->json(['status' => 'ignored']);
         }
-        abort_unless(is_string($payment) && $this->provider->signed($payment, (string) $request->header('x-request-id'), (string) $request->header('x-signature')), 401);
-        if (! is_int($merchant) && ! is_string($merchant)) {
-            return response()->json(['status' => 'ignored']);
+
+        $resource = $request->query('data_id') ?? $request->query('data.id');
+        $order = $type === 'order';
+        abort_unless(is_string($resource) && $this->provider->signed(
+            $resource, (string) $request->header('x-request-id'), (string) $request->header('x-signature'), $order,
+        ), 401);
+
+        if ($order) {
+            $this->provider->reconcileOrder($resource);
+        } else {
+            $merchant = $request->input('user_id');
+            if (is_int($merchant) || is_string($merchant)) {
+                $this->provider->reconcile($resource, (string) $merchant);
+            }
         }
-        $this->provider->reconcile($payment, (string) $merchant);
         return response()->json(['status' => 'received']);
     }
 

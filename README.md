@@ -105,7 +105,7 @@ With the receiving QR set in the company's profile, owners can generate a privat
 
 ### Mercado Pago via OAuth
 
-Register one Checkout Pro integration belonging to Saldar before enabling the button. Keep the provider credentials out of the frontend and Git. Set the following **server-only** variables and regenerate the normal Laravel config cache if used:
+Use one **Checkout Pro / Orders API** integration belonging to Saldar. Keep the provider credentials out of the frontend and Git. Set the following **server-only** variables and regenerate the normal Laravel config cache if used:
 
 ```dotenv
 MERCADO_PAGO_CLIENT_ID=
@@ -116,6 +116,8 @@ MERCADO_PAGO_LIVE=false
 MERCADO_PAGO_PKCE=false
 ```
 
-Register the exact HTTPS callback URL in Mercado Pago, and configure the app to send **Payments** webhooks to `https://your-saldar.example/api/v1/payment-gateway-manager/mercado-pago/notifications`. Use the webhook signing secret from that app; turn on PKCE here only when enabled in its provider settings. Confirm provider eligibility before live multi-merchant rollout. The owner then clicks **Connect Mercado Pago**, signs in on Mercado Pago's site and authorizes their own account. The instance administrator does not supply a merchant token per company; authorization is exchanged server-side and stored encrypted per merchant.
+Register the exact HTTPS callback URL in Mercado Pago, and configure **Order (Mercado Pago)** webhooks on the same application to `https://your-saldar.example/api/v1/payment-gateway-manager/mercado-pago/notifications`. Use the webhook signing secret from that app; turn on PKCE here only when enabled in its provider settings. Confirm provider eligibility before live multi-merchant rollout. The owner then clicks **Connect Mercado Pago**, signs in on Mercado Pago's site and authorizes their own account. The server exchanges the authorization code and stores encrypted tokens for the company. The owner uses their existing Mercado Pago account and does not register a separate application or configure webhooks.
 
-Generate the link from a sent, unpaid PEN invoice. It is bound to the merchant, amount and invoice reference and does not overwrite an existing invoice link. Test mode does not mark real invoices paid. Before changing to live, create a test buyer/payment and verify redirect, webhook, currency/amount checks, tenant isolation and duplicate notifications. If a payment is reversed or inconsistent, review the provider transaction and accounting entry before changing a recorded payment manually. Do not share two active payment links for the same invoice. Never put actual payments through automated tests.
+Generate the link from a sent, unpaid PEN invoice with a valid customer email. New checkouts use Orders, with an idempotency key tied to the checkout reference. Signed order notifications trigger a provider lookup using the original merchant's token. Previously generated Preferences links retain their existing payment notification handler.
+
+Start with an isolated staging instance, apply the module migrations and set `MERCADO_PAGO_LIVE=false`. Give each demo company its own Mercado Pago test seller, authorize each separately and use a different test buyer for checkout. Use the webhook URL under **Prueba**. An accredited sandbox order with matching merchant, invoice reference, currency and amount sets the checkout to `test_verified`; it does not write a payment or change the invoice balance. Replaying the webhook must preserve that result. Production records the payment once and flags reversals for review. Confirm provider eligibility and reconnect the merchants with production authorization before enabling real payments.

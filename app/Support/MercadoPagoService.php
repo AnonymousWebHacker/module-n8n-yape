@@ -95,7 +95,7 @@ final class MercadoPagoService
             $company = Company::query()->lockForUpdate()->findOrFail($state->company_id);
             abort_unless((int) $company->owner_id === $user, 403);
             $previous = $this->connection((int) $company->id);
-            abort_if($previous && $previous->merchant_id !== $token['merchant_id'], 409, 'Desconecta la cuenta anterior antes de conectar otra.');
+            abort_if($previous && (bool) $previous->live === $token['live'] && $previous->merchant_id !== $token['merchant_id'], 409, 'Desconecta la cuenta anterior antes de conectar otra.');
             abort_if(DB::table(self::CONNECTIONS)->where('merchant_id', $token['merchant_id'])->where('company_id', '!=', $company->id)->exists(), 409);
             DB::table(self::CONNECTIONS)->upsert([['company_id' => $company->id, 'created_at' => now()] + $token], ['company_id'], array_keys($token));
         }, 3);
@@ -147,7 +147,11 @@ final class MercadoPagoService
             if (Carbon::parse($connection->expires_at)->gt(now()->addMinute())) {
                 return Crypt::decryptString($connection->access_token);
             }
-            $next = $this->exchange(['grant_type' => 'refresh_token', 'refresh_token' => Crypt::decryptString($connection->refresh_token)]);
+            $values = ['grant_type' => 'refresh_token', 'refresh_token' => Crypt::decryptString($connection->refresh_token)];
+            if (! $this->live()) {
+                $values['test_token'] = 'true';
+            }
+            $next = $this->exchange($values);
             abort_unless($next['merchant_id'] === $merchant, 502);
             $query->update($next);
             return Crypt::decryptString($next['access_token']);
@@ -163,17 +167,17 @@ final class MercadoPagoService
             $connection = $this->connection((int) $invoice->company_id);
             abort_unless($connection && (bool) $connection->live === $this->live(), 409);
             $existing = DB::table(self::CHECKOUTS)->where('invoice_id', $invoice->id)->where('status', 'pending')
-                ->where('expires_at', '>', now())->first();
+                ->where('live', $this->live())->where('expires_at', '>', now())->first();
             if ($existing) {
-                abort_unless($existing->checkout_url && (int) $existing->amount_minor === (int) $invoice->due_amount
-                    && $existing->merchant_id === $connection->merchant_id && (bool) $existing->live === $this->live(), 409, 'Ya existe un cobro pendiente que debe revisarse.');
+                abort_unless((int) $existing->amount_minor === (int) $invoice->due_amount
+                    && $existing->merchant_id === $connection->merchant_id, 409, 'Ya existe un cobro pendiente que debe revisarse.');
                 return $existing;
             }
             abort_if(YapeDemoPayment::query()->where('invoice_id', $invoice->id)->whereNull('payment_id')
                 ->where(fn ($query) => $query->where('expires_at', '>', now())->orWhereNotNull('code_digest'))
                 ->exists(), 409, 'Ya existe un cobro Yape pendiente para esta factura.');
             $values = [
-                'reference' => Str::random(48), 'company_id' => $invoice->company_id, 'invoice_id' => $invoice->id,
+                'reference' => (string) Str::uuid(), 'company_id' => $invoice->company_id, 'invoice_id' => $invoice->id,
                 'merchant_id' => $connection->merchant_id, 'amount_minor' => (int) $invoice->due_amount,
                 'live' => $this->live(), 'checkout_url' => null, 'status' => 'pending',
                 'expires_at' => now()->addDay(), 'created_at' => now(), 'updated_at' => now(),
@@ -184,20 +188,36 @@ final class MercadoPagoService
         if ($checkout->checkout_url) {
             return $checkout->checkout_url;
         }
+        $email = trim((string) $invoice->customer?->email);
+        abort_unless(filter_var($email, FILTER_VALIDATE_EMAIL), 422, 'La factura necesita un correo válido del cliente.');
+        $amountMinor = (int) $checkout->amount_minor;
+        $amount = sprintf('%d.%02d', intdiv($amountMinor, 100), $amountMinor % 100);
         $access = $this->access((int) $checkout->company_id, $checkout->merchant_id);
-        $response = Http::acceptJson()->withToken($access)->timeout(8)->withOptions(['allow_redirects' => false])->post(self::API.'/checkout/preferences', [
-            'external_reference' => $checkout->reference,
-            'items' => [['title' => 'Factura de Saldar', 'quantity' => 1, 'currency_id' => 'PEN', 'unit_price' => (int) $checkout->amount_minor / 100]],
-            'expires' => true,
-            'expiration_date_from' => Carbon::parse($checkout->created_at)->toIso8601String(),
-            'expiration_date_to' => Carbon::parse($checkout->expires_at)->toIso8601String(),
-        ]);
-        $url = $response->json('init_point');
-        $preference = $response->json('id');
-        abort_unless($response->successful() && $this->isCheckoutUrl($url) && is_string($preference) && strlen($preference) <= 255, 502);
-        $updated = DB::table(self::CHECKOUTS)->where('reference', $checkout->reference)->where('status', 'pending')
-            ->update(['checkout_url' => $url, 'preference_id' => $preference, 'updated_at' => now()]);
-        abort_unless($updated === 1, 409);
+        $response = Http::acceptJson()->withToken($access)->timeout(8)
+            ->withHeader('X-Idempotency-Key', $checkout->reference)
+            ->withOptions(['allow_redirects' => false])->post(self::API.'/v1/orders', [
+                'type' => 'online',
+                'processing_mode' => 'manual',
+                'expiration_time' => 'P1D',
+                'external_reference' => $checkout->reference,
+                'total_amount' => $amount,
+                'payer' => ['email' => $email],
+                'items' => [['title' => 'Factura de Saldar', 'quantity' => 1, 'unit_price' => $amount]],
+            ]);
+        $order = $response->json();
+        $url = $order['checkout_url'] ?? null;
+        $orderId = $order['id'] ?? null;
+        abort_unless($response->successful() && $this->isCheckoutUrl($url)
+            && $this->validOrderId($orderId)
+            && ($order['external_reference'] ?? null) === $checkout->reference
+            && $this->id($order['user_id'] ?? null) === $checkout->merchant_id
+            && ($order['currency'] ?? null) === 'PEN'
+            && $this->minor($order['total_amount'] ?? null) === $amountMinor, 502);
+
+        $query = DB::table(self::CHECKOUTS)->where('reference', $checkout->reference)->where('status', 'pending');
+        $query->whereNull('order_id')->update(['checkout_url' => $url, 'order_id' => $orderId, 'updated_at' => now()]);
+        abort_unless(DB::table(self::CHECKOUTS)->where('reference', $checkout->reference)
+            ->where('order_id', $orderId)->where('status', 'pending')->exists(), 409);
         return $url;
     }
 
@@ -213,10 +233,10 @@ final class MercadoPagoService
             && preg_match('~\A/(?:mpe/)?checkout/~', $parts['path'] ?? '') === 1;
     }
 
-    public function signed(string $payment, string $requestId, string $signature): bool
+    public function signed(string $resource, string $requestId, string $signature, bool $order = false): bool
     {
         $secret = (string) $this->setting('webhook_secret');
-        if ($secret === '' || ! $this->id($payment) || ! preg_match('/\A[A-Za-z0-9._-]{1,128}\z/', $requestId)) {
+        if ($secret === '' || ! ($order ? $this->validOrderId($resource) : $this->id($resource)) || ! preg_match('/\A[A-Za-z0-9._-]{1,128}\z/', $requestId)) {
             return false;
         }
         $parts = [];
@@ -229,7 +249,9 @@ final class MercadoPagoService
         if (! preg_match('/\A\d{10}(?:\d{3})?\z/', $parts['ts'] ?? '') || ! preg_match('/\A[0-9a-f]{64}\z/', $parts['v1'] ?? '')) {
             return false;
         }
-        return hash_equals(hash_hmac('sha256', 'id:'.$payment.';request-id:'.$requestId.';ts:'.$parts['ts'].';', $secret), $parts['v1']);
+        $suffix = ';request-id:'.$requestId.';ts:'.$parts['ts'].';';
+        return hash_equals(hash_hmac('sha256', 'id:'.$resource.$suffix, $secret), $parts['v1'])
+            || ($order && hash_equals(hash_hmac('sha256', 'id:'.strtolower($resource).$suffix, $secret), $parts['v1']));
     }
 
     public function reconcile(string $id, string $merchant): void
@@ -254,14 +276,62 @@ final class MercadoPagoService
             || $this->id($payload['collector_id'] ?? null) !== $merchant || ($payload['live_mode'] ?? null) !== true) {
             return;
         }
-        DB::transaction(function () use ($connection, $reference, $id, $payload): void {
-            $query = DB::table(self::CHECKOUTS)->where('reference', $reference)->where('company_id', $connection->company_id)->where('merchant_id', $connection->merchant_id)->where('live', true);
+        $this->recordCheckoutResult($connection, $reference, $id, $payload);
+    }
+
+    public function reconcileOrder(string $id): void
+    {
+        if (! $this->configured() || ! $this->validOrderId($id)) {
+            return;
+        }
+
+        $checkout = DB::table(self::CHECKOUTS)->where('order_id', $id)->where('live', $this->live())->first();
+        if (! $checkout) {
+            return;
+        }
+
+        $connection = $this->connection((int) $checkout->company_id);
+        if (! $connection || $connection->merchant_id !== $checkout->merchant_id
+            || (bool) $connection->live !== $this->live()) {
+            return;
+        }
+
+        $response = Http::acceptJson()->withToken($this->access((int) $checkout->company_id, $checkout->merchant_id))
+            ->timeout(8)->withOptions(['allow_redirects' => false])->get(self::API.'/v1/orders/'.$id);
+        abort_unless($response->successful(), 503);
+        $order = $response->json();
+        if (($order['id'] ?? null) !== $id || ($order['external_reference'] ?? null) !== $checkout->reference
+            || $this->id($order['user_id'] ?? null) !== $checkout->merchant_id
+            || ($order['type'] ?? null) !== 'online') {
+            return;
+        }
+
+        $status = $order['status'] ?? null;
+        $detail = $order['status_detail'] ?? null;
+        $reversed = in_array($status, ['refunded', 'charged_back'], true) || $detail === 'partially_refunded';
+        $approved = $status === 'processed' && $detail === 'accredited';
+        $paidAmount = $this->minor($order['total_paid_amount'] ?? null);
+        $matchesAmount = $paidAmount === (int) $checkout->amount_minor
+            && $this->minor($order['total_amount'] ?? null) === $paidAmount;
+        $this->recordCheckoutResult($connection, $checkout->reference, $id, [
+            'status' => $reversed ? 'refunded' : ($approved ? 'approved' : $status),
+            'transaction_amount' => $matchesAmount ? $order['total_paid_amount'] : null,
+            'currency_id' => $order['currency'] ?? null,
+            'date_approved' => $order['last_updated_date'] ?? null,
+        ], true);
+    }
+
+    private function recordCheckoutResult(object $connection, string $reference, string $id, array $payload, bool $order = false): void
+    {
+        DB::transaction(function () use ($connection, $reference, $id, $payload, $order): void {
+            $query = DB::table(self::CHECKOUTS)->where('reference', $reference)->where('company_id', $connection->company_id)->where('merchant_id', $connection->merchant_id)->where('live', (bool) $connection->live);
+            $query->where('order_id', $order ? $id : null);
             $checkout = $query->lockForUpdate()->first();
             if (! $checkout) {
                 return;
             }
             $status = $payload['status'] ?? null;
-            if ($checkout->status === 'paid' && (
+            if (in_array($checkout->status, ['paid', 'test_verified'], true) && (
                 ($checkout->provider_payment_id === $id && (
                     in_array($status, ['refunded', 'charged_back'], true)
                     || (float) ($payload['transaction_amount_refunded'] ?? 0) > 0
@@ -289,7 +359,11 @@ final class MercadoPagoService
                 return;
             }
             Company::query()->lockForUpdate()->findOrFail($invoice->company_id);
-            if (! DB::table(self::CONNECTIONS)->where('company_id', $invoice->company_id)->where('merchant_id', $checkout->merchant_id)->exists()) {
+            if (! DB::table(self::CONNECTIONS)->where('company_id', $invoice->company_id)->where('merchant_id', $checkout->merchant_id)->where('live', (bool) $connection->live)->exists()) {
+                return;
+            }
+            if (! $connection->live) {
+                $query->update(['provider_payment_id' => $id, 'status' => 'test_verified', 'updated_at' => now()]);
                 return;
             }
             $method = PaymentMethod::query()->firstOrCreate(['company_id' => $invoice->company_id, 'name' => 'Mercado Pago', 'type' => PaymentMethod::TYPE_GENERAL]);
@@ -319,6 +393,12 @@ final class MercadoPagoService
             return null;
         }
         return (int) $parts[1] * 100 + (int) str_pad($parts[2] ?? '', 2, '0');
+    }
+
+    private function validOrderId(mixed $id): bool
+    {
+        $prefix = $this->live() ? 'ORD' : 'ORDTST';
+        return is_string($id) && preg_match('/\A'.$prefix.'[0-9A-Z]{26}\z/', $id) === 1;
     }
 
     private function id(mixed $value): ?string
