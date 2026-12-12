@@ -4,6 +4,7 @@ namespace Modules\PaymentGatewayManager\Tests;
 
 use App\Domains\Accounts\Models\Company;
 use App\Domains\Accounts\Models\User;
+use App\Platform\Operations\Installation\Http\Middleware\EnsureInstalled;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Crypt;
@@ -42,6 +43,41 @@ final class MercadoPagoFeatureTest extends TestCase
         Http::preventStrayRequests();
     }
 
+    public function test_company_gateway_page_and_settings_require_ownership(): void
+    {
+        if (! Route::has('pgm.company.settings')) {
+            require __DIR__.'/../routes/yape.php';
+        }
+        if (! Schema::hasTable('pgm_wallet_receivers')) {
+            (require __DIR__.'/../database/migrations/2026_12_12_000010_create_company_wallet_receivers.php')->up();
+        }
+
+        $this->seed(DatabaseSeeder::class);
+        $owner = User::factory()->create(['role' => 'user']);
+        $member = User::factory()->create(['role' => 'user']);
+        $admin = User::factory()->create(['role' => 'super admin']);
+        $company = Company::factory()->create(['owner_id' => $owner->id]);
+        $other = Company::factory()->create(['owner_id' => $member->id]);
+        $owner->companies()->attach([$company->id, $other->id]);
+        $admin->companies()->attach($company->id);
+        $member->companies()->attach($company->id);
+        $this->withoutMiddleware(EnsureInstalled::class);
+
+        $page = '/admin/settings/payment-gateway-manager';
+        $settings = '/api/v1/payment-gateway-manager/notifications/settings';
+
+        $this->actingAs($admin)->get($page)->assertForbidden();
+        Sanctum::actingAs($admin);
+        $this->withHeader('company', (string) $company->id)->getJson($settings)->assertForbidden();
+        Sanctum::actingAs($member);
+        $this->getJson($settings)->assertForbidden();
+        $this->putJson($settings, ['enabled' => false])->assertForbidden();
+        $this->getJson('/api/v1/payment-gateway-manager/notifications/review')->assertForbidden();
+        Sanctum::actingAs($owner);
+        $this->getJson($settings)->assertOk();
+        $this->withHeader('company', (string) $other->id)->getJson($settings)->assertForbidden();
+    }
+
     public function test_only_owner_can_start_and_state_is_one_time_and_tokens_are_encrypted(): void
     {
         $this->seed(DatabaseSeeder::class);
@@ -49,6 +85,7 @@ final class MercadoPagoFeatureTest extends TestCase
         $other = User::factory()->create(['role' => 'user']);
         $company = Company::factory()->create(['owner_id' => $owner->id]);
         $otherCompany = Company::factory()->create(['owner_id' => $other->id]);
+        $owner->companies()->attach([$company->id, $otherCompany->id]);
 
         Sanctum::actingAs($owner);
         $this->withHeader('company', (string) $otherCompany->id)->postJson(self::API.'/connect')->assertForbidden();

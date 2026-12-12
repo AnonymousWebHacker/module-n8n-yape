@@ -2,12 +2,10 @@
 
 namespace Modules\PaymentGatewayManager\Http;
 
-use App\Domains\Accounts\Models\Company;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Str;
 use Modules\PaymentGatewayManager\Support\YapeReconciliationService;
 
@@ -113,9 +111,12 @@ final class CompanyWalletNotificationController
 
     private function companyId(Request $request): int
     {
-        $company = Company::query()->findOrFail($request->header('company'));
-        Gate::authorize('manage company', $company);
+        $id = $request->header('company');
+        abort_unless(is_string($id) && ctype_digit($id) && (int) $id > 0, 403);
 
-        return (int) $company->getKey();
+        $user = $request->user();
+        abort_unless($user->companies()->whereKey((int) $id)->where('owner_id', $user->id)->exists(), 403);
+
+        return (int) $id;
     }
 }

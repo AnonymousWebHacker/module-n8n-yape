@@ -8,6 +8,7 @@ async function test() {
   const calls = []
   let navigated
   let settings
+  let legacySettings
   const booting = []
   const window = {
     __invoiceshelf_vue: {
@@ -41,11 +42,13 @@ async function test() {
     },
   }
   booting[0](null, router, {
-    addMessages() {}, registerPage() {}, registerAdminSettingsPage() {}, registerEntityPanel() {},
+    addMessages() {}, registerPage() {}, registerEntityPanel() {},
+    registerAdminSettingsPage: (candidate) => { legacySettings = candidate },
     registerCompanySettingsPage: (candidate) => { settings = candidate },
     on: () => () => {},
     client,
   })
+  assert.equal(legacySettings.visible(), false)
   assert.equal(settings.path, 'payment-gateway-manager')
   assert.equal(settings.meta.isOwner, true)
   const render = settings.component.setup()

@@ -80,7 +80,7 @@ The receiver relies on the configured Android notification forwarder and n8n wor
 
 ## Company payment gateways
 
-Open **Company Settings → Payment gateways** as the owner. This is separate from the legacy global n8n page. Upgrade the package and apply the module migrations in a staging environment before production. This package does not activate a receiver or live Mercado Pago by default.
+Open **Company Settings → Payment gateways** as the owner. The menu and provider settings require ownership of the active company. The legacy global n8n page remains available from the installed module’s configuration action. Upgrade the package and apply the module migrations in a staging environment before production. This package does not activate a receiver or live Mercado Pago by default.
 
 ### Yape and Plin through Android and n8n
 

@@ -95,7 +95,8 @@ final class MercadoPagoController
     {
         $id = $request->header('company');
         abort_unless(is_string($id) && ctype_digit($id) && (int) $id > 0, 403);
-        $company = Company::query()->whereKey((int) $id)->where('owner_id', $request->user()->id)->first();
+        $user = $request->user();
+        $company = $user->companies()->whereKey((int) $id)->where('owner_id', $user->id)->first();
         abort_unless($company, 403);
         return $company;
     }

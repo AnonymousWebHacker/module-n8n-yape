@@ -168,6 +168,7 @@ window.InvoiceShelf.booting((_app, router, extensions) => {
       icon: 'CreditCardIcon',
       component,
       meta,
+      visible: () => false,
     })
 
     modulePage = {

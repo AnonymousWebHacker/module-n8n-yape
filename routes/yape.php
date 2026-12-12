@@ -1,5 +1,6 @@
 <?php
 
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use Modules\PaymentGatewayManager\Http\CompanyWalletNotificationController;
 use Modules\PaymentGatewayManager\Http\YapeDemoPaymentController;
@@ -7,8 +8,17 @@ use Modules\PaymentGatewayManager\Http\YapePaymentNoticeController;
 use Modules\PaymentGatewayManager\Http\YapePilotSettingsController;
 use Modules\PaymentGatewayManager\Http\YapeTestNoticeController;
 
+Route::get('/admin/settings/payment-gateway-manager', function (Request $request) {
+    // The SPA restores the active company after loading. A browser navigation
+    // has no company header, so require an owned membership before serving it.
+    $user = $request->user();
+    abort_unless($user && $user->companies()->where('owner_id', $user->id)->exists(), 403);
+
+    return response()->view('app')->header('Cache-Control', 'no-store');
+})->middleware(['web', 'install', 'redirect-if-unauthenticated'])->name('pgm.company.settings');
+
 Route::prefix('api/v1/payment-gateway-manager/notifications')
-    ->middleware(['api', 'auth:sanctum', 'company'])
+    ->middleware(['api', 'auth:sanctum'])
     ->controller(CompanyWalletNotificationController::class)
     ->group(function (): void {
         Route::get('settings', 'show');
