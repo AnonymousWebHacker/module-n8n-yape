@@ -88,7 +88,11 @@ final class MercadoPagoFeatureTest extends TestCase
     #[\PHPUnit\Framework\Attributes\TestWith([[], null, false])]
     #[\PHPUnit\Framework\Attributes\TestWith([['live_mode' => true], '391087', false])]
     #[\PHPUnit\Framework\Attributes\TestWith([['live_mode' => null], '391087', false])]
-    public function test_only_owner_can_start_and_state_is_one_time_and_tokens_are_encrypted(array $mode, ?string $sandboxSellerId, bool $accepted): void
+    #[\PHPUnit\Framework\Attributes\TestWith([[], '391087', true, true])]
+    #[\PHPUnit\Framework\Attributes\TestWith([['live_mode' => true], '391087', true, true])]
+    #[\PHPUnit\Framework\Attributes\TestWith([['live_mode' => true], '451129', false, true])]
+    #[\PHPUnit\Framework\Attributes\TestWith([['live_mode' => null], '391087', false, true])]
+    public function test_only_owner_can_start_and_state_is_one_time_and_tokens_are_encrypted(array $mode, ?string $sandboxSellerId, bool $accepted, bool $ordersOAuth = false): void
     {
         $this->seed(DatabaseSeeder::class);
         $owner = User::factory()->create(['role' => 'user']);
@@ -97,8 +101,13 @@ final class MercadoPagoFeatureTest extends TestCase
         $otherCompany = Company::factory()->create(['owner_id' => $other->id]);
         $owner->companies()->attach([$company->id, $otherCompany->id]);
 
+        config(['pgm-mercado-pago.sandbox_orders_oauth' => $ordersOAuth]);
         Sanctum::actingAs($owner);
         $this->withHeader('company', (string) $otherCompany->id)->postJson(self::API.'/connect')->assertForbidden();
+        if ($ordersOAuth) {
+            $this->withHeader('company', (string) $company->id)->postJson(self::API.'/connect')->assertServiceUnavailable();
+        }
+        config(['pgm-mercado-pago.sandbox_seller_id' => $sandboxSellerId]);
         $this->withHeader('company', (string) $company->id)->getJson(self::API.'/settings')->assertJson(['configured' => true, 'connected' => false, 'environment' => 'test']);
         $result = $this->postJson(self::API.'/connect')->assertOk()->json('authorization_url');
         $this->assertStringStartsWith('https://auth.mercadopago.com.pe/authorization?', $result);
@@ -106,7 +115,6 @@ final class MercadoPagoFeatureTest extends TestCase
         $this->assertSame('S256', $query['code_challenge_method']);
         $this->assertArrayNotHasKey('client_secret', $query);
 
-        config(['pgm-mercado-pago.sandbox_seller_id' => $sandboxSellerId]);
         Http::fake(['https://api.mercadopago.com/oauth/token' => Http::response([
             'user_id' => 391087, 'expires_in' => 9999,
             'access_token' => 'fixture-private-access', 'refresh_token' => 'fixture-private-refresh',
@@ -116,20 +124,21 @@ final class MercadoPagoFeatureTest extends TestCase
         $this->get($callback)->assertForbidden();
         Sanctum::actingAs($owner);
         $this->get($callback)->assertRedirect('/admin/settings/payment-gateway-manager?mercado_pago='.($accepted ? 'connected' : 'error'));
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => ($request['test_token'] ?? null) === ($ordersOAuth ? null : 'true') && filled($request['code_verifier']));
         if (! $accepted) {
             $this->assertDatabaseCount(MercadoPagoService::CONNECTIONS, 0);
             $this->get($callback)->assertForbidden();
             return;
         }
         $row = DB::table(MercadoPagoService::CONNECTIONS)->where('company_id', $company->id)->first();
+        $this->assertFalse((bool) $row->live);
         $this->assertNotSame('fixture-private-access', $row->access_token);
         $this->assertSame('fixture-private-access', Crypt::decryptString($row->access_token));
         $this->assertSame('fixture-private-refresh', Crypt::decryptString($row->refresh_token));
         $this->get($callback)->assertForbidden();
         $this->getJson(self::API.'/settings')->assertJson(['connected' => true, 'merchant_id' => '391087']);
         $this->deleteJson(self::API.'/connection')->assertOk()->assertJson(['connected' => false]);
-        Http::assertSentCount(1);
-        Http::assertSent(fn ($request) => $request['test_token'] === 'true' && filled($request['code_verifier']));
     }
 
     public function test_sandbox_oauth_logs_only_allowlisted_failure_metadata(): void
@@ -207,6 +216,12 @@ final class MercadoPagoFeatureTest extends TestCase
         }]);
         Sanctum::actingAs($owner);
         $checkoutPath = self::API.'/invoices/'.$invoice->id.'/checkout';
+        if (! $live) {
+            config(['pgm-mercado-pago.sandbox_orders_oauth' => true, 'pgm-mercado-pago.sandbox_seller_id' => '451129']);
+            $this->withHeader('company', (string) $company->id)->postJson($checkoutPath)->assertConflict();
+            Http::assertNothingSent();
+            config(['pgm-mercado-pago.sandbox_seller_id' => '391087']);
+        }
         $this->withHeader('company', (string) $company->id)->postJson($checkoutPath)->assertOk()
             ->assertJson(['checkout_url' => $checkoutUrl]);
         $this->postJson($checkoutPath)->assertOk()->assertJson(['checkout_url' => $checkoutUrl]);

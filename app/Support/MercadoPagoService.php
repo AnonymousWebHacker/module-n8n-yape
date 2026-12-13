@@ -32,7 +32,8 @@ final class MercadoPagoService
             && ($uri['scheme'] ?? null) === 'https' && filled($uri['host'] ?? null)
             && ($uri['path'] ?? null) === '/payment-gateways/mercado-pago/callback'
             && ! isset($uri['query']) && ! isset($uri['fragment'])
-            && ! isset($uri['user']);
+            && ! isset($uri['user'])
+            && (! $this->sandboxOrdersOAuth() || $this->id($this->setting('sandbox_seller_id')) !== null);
     }
 
     public function live(): bool
@@ -43,6 +44,11 @@ final class MercadoPagoService
     public function setting(string $name): mixed
     {
         return config('pgm-mercado-pago.'.$name);
+    }
+
+    private function sandboxOrdersOAuth(): bool
+    {
+        return ! $this->live() && $this->setting('sandbox_orders_oauth') === true;
     }
 
     public function oauthUrl(int $company, int $user): string
@@ -85,7 +91,7 @@ final class MercadoPagoService
             'grant_type' => 'authorization_code', 'code' => $code,
             'redirect_uri' => $this->setting('redirect_uri'),
         ];
-        if (! $this->live()) {
+        if (! $this->live() && ! $this->sandboxOrdersOAuth()) {
             $values['test_token'] = 'true';
         }
         if ($state->verifier !== null) {
@@ -149,14 +155,19 @@ final class MercadoPagoService
         $merchant = $this->id($payload['user_id'] ?? null);
         $seconds = filter_var($payload['expires_in'] ?? null, FILTER_VALIDATE_INT);
         $mode = $payload['live_mode'] ?? null;
-        if (! array_key_exists('live_mode', $payload) && ! $this->live() && ($data['test_token'] ?? null) === 'true'
-            && $merchant !== null && $merchant === $this->id($this->setting('sandbox_seller_id'))) {
-            $mode = false;
+        $modeMissing = ! array_key_exists('live_mode', $payload);
+        $matchesSandboxSeller = $merchant !== null && $merchant === $this->id($this->setting('sandbox_seller_id'));
+        if ($this->sandboxOrdersOAuth()) {
+            // Orders accepts standard OAuth credentials belonging to an official test seller.
+            $validMode = $matchesSandboxSeller && ($modeMissing || is_bool($mode));
+        } else {
+            $validMode = $mode === $this->live()
+                || ($modeMissing && ! $this->live() && ($data['test_token'] ?? null) === 'true' && $matchesSandboxSeller);
         }
         $hasAccessToken = is_string($payload['access_token'] ?? null) && strlen($payload['access_token']) >= 12;
         $hasRefreshToken = is_string($payload['refresh_token'] ?? null) && strlen($payload['refresh_token']) >= 12;
         $validExpiry = $seconds > 0 && $seconds <= 366 * 86400;
-        if (! $merchant || ! $validExpiry || $mode !== $this->live() || ! $hasAccessToken || ! $hasRefreshToken) {
+        if (! $merchant || ! $validExpiry || ! $validMode || ! $hasAccessToken || ! $hasRefreshToken) {
             if ($trace) {
                 Log::warning('Mercado Pago sandbox OAuth response incompatible', [
                     'live_mode' => is_bool($mode) ? $mode : 'missing_or_invalid',
@@ -169,7 +180,7 @@ final class MercadoPagoService
             abort(502, 'Mercado Pago devolvió una autorización incompatible.');
         }
         return [
-            'merchant_id' => $merchant, 'live' => $mode,
+            'merchant_id' => $merchant, 'live' => $this->live(),
             'access_token' => Crypt::encryptString($payload['access_token']),
             'refresh_token' => Crypt::encryptString($payload['refresh_token']),
             'expires_at' => now()->addSeconds($seconds), 'updated_at' => now(),
@@ -178,6 +189,7 @@ final class MercadoPagoService
 
     private function access(int $company, string $merchant): string
     {
+        abort_if($this->sandboxOrdersOAuth() && $merchant !== $this->id($this->setting('sandbox_seller_id')), 409);
         return DB::transaction(function () use ($company, $merchant): string {
             $query = DB::table(self::CONNECTIONS)->where('company_id', $company)->where('merchant_id', $merchant);
             $connection = $query->lockForUpdate()->first();
@@ -186,7 +198,7 @@ final class MercadoPagoService
                 return Crypt::decryptString($connection->access_token);
             }
             $values = ['grant_type' => 'refresh_token', 'refresh_token' => Crypt::decryptString($connection->refresh_token)];
-            if (! $this->live()) {
+            if (! $this->live() && ! $this->sandboxOrdersOAuth()) {
                 $values['test_token'] = 'true';
             }
             $next = $this->exchange($values);
@@ -204,6 +216,7 @@ final class MercadoPagoService
             abort_unless($this->eligible($invoice), 422);
             $connection = $this->connection((int) $invoice->company_id);
             abort_unless($connection && (bool) $connection->live === $this->live(), 409);
+            abort_if($this->sandboxOrdersOAuth() && $connection->merchant_id !== $this->id($this->setting('sandbox_seller_id')), 409);
             if (! $this->live()) {
                 $verified = DB::table(self::CHECKOUTS)->where('invoice_id', $invoice->id)
                     ->where('live', false)->where('status', 'test_verified')->exists();
