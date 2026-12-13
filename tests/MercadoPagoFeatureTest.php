@@ -82,7 +82,13 @@ final class MercadoPagoFeatureTest extends TestCase
         $this->withHeader('company', (string) $other->id)->getJson($settings)->assertForbidden();
     }
 
-    public function test_only_owner_can_start_and_state_is_one_time_and_tokens_are_encrypted(): void
+    #[\PHPUnit\Framework\Attributes\TestWith([['live_mode' => false], null, true])]
+    #[\PHPUnit\Framework\Attributes\TestWith([[], '391087', true])]
+    #[\PHPUnit\Framework\Attributes\TestWith([[], '451129', false])]
+    #[\PHPUnit\Framework\Attributes\TestWith([[], null, false])]
+    #[\PHPUnit\Framework\Attributes\TestWith([['live_mode' => true], '391087', false])]
+    #[\PHPUnit\Framework\Attributes\TestWith([['live_mode' => null], '391087', false])]
+    public function test_only_owner_can_start_and_state_is_one_time_and_tokens_are_encrypted(array $mode, ?string $sandboxSellerId, bool $accepted): void
     {
         $this->seed(DatabaseSeeder::class);
         $owner = User::factory()->create(['role' => 'user']);
@@ -100,15 +106,21 @@ final class MercadoPagoFeatureTest extends TestCase
         $this->assertSame('S256', $query['code_challenge_method']);
         $this->assertArrayNotHasKey('client_secret', $query);
 
+        config(['pgm-mercado-pago.sandbox_seller_id' => $sandboxSellerId]);
         Http::fake(['https://api.mercadopago.com/oauth/token' => Http::response([
-            'user_id' => 391087, 'live_mode' => false, 'expires_in' => 9999,
+            'user_id' => 391087, 'expires_in' => 9999,
             'access_token' => 'fixture-private-access', 'refresh_token' => 'fixture-private-refresh',
-        ])]);
+        ] + $mode)]);
         $callback = self::CALLBACK.'?'.http_build_query(['state' => $query['state'], 'code' => 'fixture-code']);
         Sanctum::actingAs($other);
         $this->get($callback)->assertForbidden();
         Sanctum::actingAs($owner);
-        $this->get($callback)->assertRedirect('/admin/settings/payment-gateway-manager?mercado_pago=connected');
+        $this->get($callback)->assertRedirect('/admin/settings/payment-gateway-manager?mercado_pago='.($accepted ? 'connected' : 'error'));
+        if (! $accepted) {
+            $this->assertDatabaseCount(MercadoPagoService::CONNECTIONS, 0);
+            $this->get($callback)->assertForbidden();
+            return;
+        }
         $row = DB::table(MercadoPagoService::CONNECTIONS)->where('company_id', $company->id)->first();
         $this->assertNotSame('fixture-private-access', $row->access_token);
         $this->assertSame('fixture-private-access', Crypt::decryptString($row->access_token));

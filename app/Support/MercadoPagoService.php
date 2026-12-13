@@ -149,6 +149,10 @@ final class MercadoPagoService
         $merchant = $this->id($payload['user_id'] ?? null);
         $seconds = filter_var($payload['expires_in'] ?? null, FILTER_VALIDATE_INT);
         $mode = $payload['live_mode'] ?? null;
+        if (! array_key_exists('live_mode', $payload) && ! $this->live() && ($data['test_token'] ?? null) === 'true'
+            && $merchant !== null && $merchant === $this->id($this->setting('sandbox_seller_id'))) {
+            $mode = false;
+        }
         $hasAccessToken = is_string($payload['access_token'] ?? null) && strlen($payload['access_token']) >= 12;
         $hasRefreshToken = is_string($payload['refresh_token'] ?? null) && strlen($payload['refresh_token']) >= 12;
         $validExpiry = $seconds > 0 && $seconds <= 366 * 86400;
