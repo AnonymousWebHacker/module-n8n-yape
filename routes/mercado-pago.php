@@ -12,6 +12,7 @@ Route::prefix('api/v1/payment-gateway-manager/mercado-pago')
             Route::delete('connection', 'disconnect');
             Route::post('invoices/{invoice}/checkout', 'checkout')->whereNumber('invoice');
         });
+        Route::get('assets/logo-v1.png', 'logo')->name('pgm.mercado-pago.logo');
         Route::post('notifications', 'webhook')->middleware('throttle:120,1')->name('pgm.mercado-pago.webhook');
     });
 

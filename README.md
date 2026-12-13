@@ -1,6 +1,6 @@
 # Payment Gateway Manager
 
-An InvoiceShelf 3 module that reconciles Yape payment notifications delivered by an authenticated n8n workflow. Requires PHP 8.4+ and InvoiceShelf 3.0.0-alpha.17 or a compatible later 3.x version with Module API 1.4+.
+An InvoiceShelf 3 module that connects Mercado Pago Checkout Pro by company and reconciles Yape payment notifications delivered by an authenticated n8n workflow. Requires PHP 8.4+ and InvoiceShelf 3.0.0-alpha.17 or a compatible later 3.x version with Module API 1.4+.
 
 ## Install or update
 
@@ -104,6 +104,10 @@ For a verified Plin receiving notification use `"provider":"plin"`, omit `paymen
 With the receiving QR set in the company's profile, owners can generate a private Yape link from a sent PEN invoice, then copy/share it. Newly generated company links are bound to the configured QR; replacing or removing that QR does not silently redirect an already-issued link. Check the QR belongs to the merchant before sending it to customers. Existing pilot links are unchanged. Yape matches the code, amount and time for the same company. Plin notices are deduplicated and listed for a human to review; they are not automatically linked to an invoice or marked as paid. No live device/bank notification is required by the tests, and a simulated event must not be submitted to a live receiver.
 
 ### Mercado Pago via OAuth
+
+<img src="resources/images/mercado-pago.png" width="140" alt="Mercado Pago">
+
+Logo from [Mercado Pago's official brand resources](https://www.mercadopago.com.mx/mp/logo-oficial).
 
 Use one **Checkout Pro / Orders API** integration belonging to Saldar. Keep the provider credentials out of the frontend and Git. Set the following **server-only** variables and regenerate the normal Laravel config cache if used:
 

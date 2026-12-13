@@ -1,7 +1,7 @@
 {
     "name": "PaymentGatewayManager",
     "alias": "paymentgatewaymanager",
-    "description": "Configura pasarelas por empresa y vincula cobros con sus facturas.",
+    "description": "Configura pasarelas por empresa, conecta Mercado Pago Checkout Pro y vincula cobros con sus facturas.",
     "keywords": [
         "payments",
         "n8n",

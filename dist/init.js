@@ -357,7 +357,9 @@ window.InvoiceShelf.booting((_app, router, extensions) => {
           ]),
           h('article', { class: card }, [
             h('div', { class: 'flex flex-wrap items-center justify-between gap-2' }, [
-              h('h2', { class: 'text-lg font-semibold text-heading' }, 'Mercado Pago'),
+              h('h2', { class: 'inline-flex rounded-md bg-white px-3 py-2' }, [
+                h('img', { src: mercadoBase + '/assets/logo-v1.png', alt: 'Mercado Pago', width: 1049, height: 426, class: 'block h-9 w-auto' }),
+              ]),
               mercado.value && h('span', { class: badge }, mercado.value.connected ? 'Cuenta conectada' : 'Sin conectar'),
             ]),
             banner(mercadoError.value),

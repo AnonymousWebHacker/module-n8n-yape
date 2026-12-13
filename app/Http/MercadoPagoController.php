@@ -8,11 +8,20 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Modules\PaymentGatewayManager\Support\MercadoPagoService;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 final class MercadoPagoController
 {
     public function __construct(private readonly MercadoPagoService $provider) {}
+
+    public function logo(): BinaryFileResponse
+    {
+        return response()->file(module_path('PaymentGatewayManager', 'resources/images/mercado-pago.png'), [
+            'Content-Type' => 'image/png',
+            'Cache-Control' => 'public, max-age=86400',
+        ]);
+    }
 
     public function settings(Request $request): JsonResponse
     {
