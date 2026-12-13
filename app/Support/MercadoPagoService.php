@@ -33,7 +33,13 @@ final class MercadoPagoService
             && ($uri['path'] ?? null) === '/payment-gateways/mercado-pago/callback'
             && ! isset($uri['query']) && ! isset($uri['fragment'])
             && ! isset($uri['user'])
-            && (! $this->sandboxOrdersOAuth() || $this->id($this->setting('sandbox_seller_id')) !== null);
+            && (! $this->sandboxOrdersOAuth() || $this->id($this->setting('sandbox_seller_id')) !== null)
+            && (! $this->sandboxDirectOrders() || (
+                $this->id($this->setting('sandbox_seller_id')) !== null
+                && $this->id($this->setting('sandbox_orders_app_id')) !== null
+                && filled($this->setting('sandbox_access_token'))
+                && $this->validOrderId($this->setting('sandbox_control_order_id'))
+            ));
     }
 
     public function live(): bool
@@ -44,6 +50,11 @@ final class MercadoPagoService
     public function setting(string $name): mixed
     {
         return config('pgm-mercado-pago.'.$name);
+    }
+
+    private function sandboxDirectOrders(): bool
+    {
+        return ! $this->live() && $this->setting('sandbox_direct_orders') === true;
     }
 
     private function sandboxOrdersOAuth(): bool
@@ -208,6 +219,47 @@ final class MercadoPagoService
         }, 3);
     }
 
+    private function orderAccess(object $checkout): string
+    {
+        if (! $this->sandboxDirectOrders()) {
+            return $this->access((int) $checkout->company_id, $checkout->merchant_id);
+        }
+
+        abort_unless($checkout->merchant_id === $this->id($this->setting('sandbox_seller_id')), 409);
+
+        return (string) $this->setting('sandbox_access_token');
+    }
+
+    private function orderRequest(string $access): \Illuminate\Http\Client\PendingRequest
+    {
+        return Http::acceptJson()->withToken($access)->timeout(8)->withOptions(['allow_redirects' => false]);
+    }
+
+    private function matchesDirectOrderApp(array $order): bool
+    {
+        return ! $this->sandboxDirectOrders()
+            || $this->id($order['integration_data']['application_id'] ?? null) === $this->id($this->setting('sandbox_orders_app_id'));
+    }
+
+    private function verifySandboxControlOrder(string $access, string $merchant): void
+    {
+        if (! $this->sandboxDirectOrders()) {
+            return;
+        }
+
+        $id = (string) $this->setting('sandbox_control_order_id');
+        $response = $this->orderRequest($access)->get(self::API.'/v1/orders/'.$id);
+        $order = $response->json();
+        abort_unless($response->successful() && is_array($order)
+            && ($order['id'] ?? null) === $id
+            && $this->id($order['user_id'] ?? null) === $merchant
+            && $this->matchesDirectOrderApp($order)
+            && ($order['type'] ?? null) === 'online'
+            && ($order['currency'] ?? null) === 'PEN'
+            && ($order['status'] ?? null) === 'processed'
+            && ($order['status_detail'] ?? null) === 'accredited', 502, 'No se pudo verificar la orden de control de Mercado Pago Pruebas.');
+    }
+
     public function createCheckout(Invoice $invoice): string
     {
         abort_unless($this->configured(), 503);
@@ -216,7 +268,7 @@ final class MercadoPagoService
             abort_unless($this->eligible($invoice), 422);
             $connection = $this->connection((int) $invoice->company_id);
             abort_unless($connection && (bool) $connection->live === $this->live(), 409);
-            abort_if($this->sandboxOrdersOAuth() && $connection->merchant_id !== $this->id($this->setting('sandbox_seller_id')), 409);
+            abort_if(($this->sandboxOrdersOAuth() || $this->sandboxDirectOrders()) && $connection->merchant_id !== $this->id($this->setting('sandbox_seller_id')), 409);
             if (! $this->live()) {
                 $verified = DB::table(self::CHECKOUTS)->where('invoice_id', $invoice->id)
                     ->where('live', false)->where('status', 'test_verified')->exists();
@@ -248,10 +300,10 @@ final class MercadoPagoService
         abort_unless(filter_var($email, FILTER_VALIDATE_EMAIL), 422, 'La factura necesita un correo válido del cliente.');
         $amountMinor = (int) $checkout->amount_minor;
         $amount = sprintf('%d.%02d', intdiv($amountMinor, 100), $amountMinor % 100);
-        $access = $this->access((int) $checkout->company_id, $checkout->merchant_id);
-        $response = Http::acceptJson()->withToken($access)->timeout(8)
-            ->withHeader('X-Idempotency-Key', $checkout->reference)
-            ->withOptions(['allow_redirects' => false])->post(self::API.'/v1/orders', [
+        $access = $this->orderAccess($checkout);
+        $this->verifySandboxControlOrder($access, $checkout->merchant_id);
+        $response = $this->orderRequest($access)
+            ->withHeader('X-Idempotency-Key', $checkout->reference)->post(self::API.'/v1/orders', [
                 'type' => 'online',
                 'processing_mode' => 'manual',
                 'expiration_time' => 'P1D',
@@ -263,7 +315,7 @@ final class MercadoPagoService
         $order = $response->json();
         $url = $order['checkout_url'] ?? null;
         $orderId = $order['id'] ?? null;
-        abort_unless($response->successful() && $this->isCheckoutUrl($url)
+        abort_unless($response->successful() && is_array($order) && $this->matchesDirectOrderApp($order) && $this->isCheckoutUrl($url)
             && $this->validOrderId($orderId)
             && ($order['external_reference'] ?? null) === $checkout->reference
             && $this->id($order['user_id'] ?? null) === $checkout->merchant_id
@@ -352,11 +404,11 @@ final class MercadoPagoService
             return;
         }
 
-        $response = Http::acceptJson()->withToken($this->access((int) $checkout->company_id, $checkout->merchant_id))
-            ->timeout(8)->withOptions(['allow_redirects' => false])->get(self::API.'/v1/orders/'.$id);
+        $response = $this->orderRequest($this->orderAccess($checkout))->get(self::API.'/v1/orders/'.$id);
         abort_unless($response->successful(), 503);
         $order = $response->json();
-        if (($order['id'] ?? null) !== $id || ($order['external_reference'] ?? null) !== $checkout->reference
+        if (! is_array($order) || ! $this->matchesDirectOrderApp($order)
+            || ($order['id'] ?? null) !== $id || ($order['external_reference'] ?? null) !== $checkout->reference
             || $this->id($order['user_id'] ?? null) !== $checkout->merchant_id
             || ($order['type'] ?? null) !== 'online') {
             return;

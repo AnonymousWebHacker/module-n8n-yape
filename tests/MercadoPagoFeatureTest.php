@@ -180,7 +180,8 @@ final class MercadoPagoFeatureTest extends TestCase
 
     #[\PHPUnit\Framework\Attributes\TestWith([true])]
     #[\PHPUnit\Framework\Attributes\TestWith([false])]
-    public function test_approved_order_is_checked_and_recorded_once_for_the_right_merchant(bool $live): void
+    #[\PHPUnit\Framework\Attributes\TestWith([false, true])]
+    public function test_approved_order_is_checked_and_recorded_once_for_the_right_merchant(bool $live, bool $direct = false): void
     {
         $this->seed(DatabaseSeeder::class);
         $owner = User::query()->where('email', 'admin@invoiceshelf.com')->firstOrFail();
@@ -202,18 +203,39 @@ final class MercadoPagoFeatureTest extends TestCase
         $orderId = ($live ? 'ORD' : 'ORDTST').str_repeat('A', 26);
         $ordersUrl = 'https://api.mercadopago.com/v1/orders';
         $checkoutUrl = 'https://www.mercadopago.com.pe/checkout/v1/redirect?order_id='.$orderId;
-        Http::fake([$ordersUrl => function ($request) use ($orderId, $checkoutUrl) {
-            $this->assertSame('fixture-live-only', substr($request->header('Authorization')[0], 7));
-            $this->assertSame($request['external_reference'], $request->header('X-Idempotency-Key')[0]);
-            $this->assertSame('60.00', $request['total_amount']);
-            $this->assertSame('buyer@example.com', $request['payer']['email']);
-            $this->assertArrayNotHasKey('marketplace_fee', $request->data());
+        $appId = '55001';
+        $controlId = 'ORDTST'.str_repeat('B', 26);
+        $control = [
+            'id' => $controlId, 'user_id' => '391087', 'type' => 'online', 'currency' => 'PEN',
+            'status' => 'processed', 'status_detail' => 'accredited', 'integration_data' => ['application_id' => $appId],
+        ];
+        if ($direct) {
+            config([
+                'pgm-mercado-pago.sandbox_orders_app_id' => $appId,
+                'pgm-mercado-pago.sandbox_direct_orders' => true,
+                'pgm-mercado-pago.sandbox_access_token' => 'fixture-direct-test',
+                'pgm-mercado-pago.sandbox_control_order_id' => $controlId,
+            ]);
+        }
+        $token = $direct ? 'fixture-direct-test' : 'fixture-live-only';
+        Http::fake([
+            $ordersUrl.'/'.$controlId => Http::sequence()
+                ->push(array_replace($control, ['integration_data' => ['application_id' => '99901']]))
+                ->push($control),
+            $ordersUrl => function ($request) use ($orderId, $checkoutUrl, $token, $appId) {
+                $this->assertSame($token, substr($request->header('Authorization')[0], 7));
+                $this->assertSame($request['external_reference'], $request->header('X-Idempotency-Key')[0]);
+                $this->assertSame('60.00', $request['total_amount']);
+                $this->assertSame('buyer@example.com', $request['payer']['email']);
+                $this->assertArrayNotHasKey('marketplace_fee', $request->data());
 
-            return Http::response([
-                'id' => $orderId, 'checkout_url' => $checkoutUrl, 'user_id' => '391087',
-                'external_reference' => $request['external_reference'], 'currency' => 'PEN', 'total_amount' => '60.00',
-            ], 201);
-        }]);
+                return Http::response([
+                    'id' => $orderId, 'checkout_url' => $checkoutUrl, 'user_id' => '391087',
+                    'external_reference' => $request['external_reference'], 'currency' => 'PEN', 'total_amount' => '60.00',
+                    'integration_data' => ['application_id' => $appId],
+                ], 201);
+            },
+        ]);
         Sanctum::actingAs($owner);
         $checkoutPath = self::API.'/invoices/'.$invoice->id.'/checkout';
         if (! $live) {
@@ -222,10 +244,15 @@ final class MercadoPagoFeatureTest extends TestCase
             Http::assertNothingSent();
             config(['pgm-mercado-pago.sandbox_seller_id' => '391087']);
         }
+        if ($direct) {
+            $this->withHeader('company', (string) $company->id)->postJson($checkoutPath)->assertStatus(502);
+            Http::assertSentCount(1);
+            Http::assertSent(fn ($request) => $request->method() === 'GET' && $request->hasHeader('Authorization', 'Bearer '.$token));
+        }
         $this->withHeader('company', (string) $company->id)->postJson($checkoutPath)->assertOk()
             ->assertJson(['checkout_url' => $checkoutUrl]);
         $this->postJson($checkoutPath)->assertOk()->assertJson(['checkout_url' => $checkoutUrl]);
-        Http::assertSentCount(1);
+        Http::assertSentCount($direct ? 3 : 1);
         $checkout = DB::table(MercadoPagoService::CHECKOUTS)->where('invoice_id', $invoice->id)->first();
         $this->assertSame($orderId, $checkout->order_id);
 
@@ -233,6 +260,7 @@ final class MercadoPagoFeatureTest extends TestCase
             'id' => $orderId, 'type' => 'online', 'user_id' => '391087', 'external_reference' => $checkout->reference,
             'status' => 'processed', 'status_detail' => 'accredited', 'currency' => 'PEN',
             'total_amount' => '60.00', 'total_paid_amount' => '60.00',
+            'integration_data' => ['application_id' => $appId],
         ];
         Http::fake([$ordersUrl.'/'.$orderId => Http::sequence()
             ->push(array_replace($approved, ['external_reference' => 'another-invoice']))
