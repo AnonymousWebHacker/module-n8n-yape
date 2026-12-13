@@ -10,6 +10,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
@@ -117,6 +118,30 @@ final class MercadoPagoFeatureTest extends TestCase
         $this->deleteJson(self::API.'/connection')->assertOk()->assertJson(['connected' => false]);
         Http::assertSentCount(1);
         Http::assertSent(fn ($request) => $request['test_token'] === 'true' && filled($request['code_verifier']));
+    }
+
+    public function test_sandbox_oauth_logs_only_allowlisted_failure_metadata(): void
+    {
+        $this->seed(DatabaseSeeder::class);
+        $owner = User::factory()->create(['role' => 'user']);
+        $company = Company::factory()->create(['owner_id' => $owner->id]);
+        $owner->companies()->attach($company->id);
+        Sanctum::actingAs($owner);
+        $this->withHeader('company', (string) $company->id);
+        $url = $this->postJson(self::API.'/connect')->assertOk()->json('authorization_url');
+        parse_str(parse_url($url, PHP_URL_QUERY), $query);
+
+        Log::spy();
+        Http::fake(['https://api.mercadopago.com/oauth/token' => Http::response([
+            'error' => 'invalid_client', 'error_description' => 'should-never-appear-in-log',
+        ], 401)]);
+
+        $this->get(self::CALLBACK.'?'.http_build_query(['state' => $query['state'], 'code' => 'fixture-code']))
+            ->assertRedirect('/admin/settings/payment-gateway-manager?mercado_pago=error');
+        Log::shouldHaveReceived('warning')->once()->with('Mercado Pago sandbox OAuth exchange rejected', [
+            'http_status' => 401, 'provider_error' => 'invalid_client',
+        ]);
+        $this->assertDatabaseCount(MercadoPagoService::CONNECTIONS, 0);
     }
 
     public function test_notification_requires_valid_signature_and_test_mode_does_not_fetch_payment(): void

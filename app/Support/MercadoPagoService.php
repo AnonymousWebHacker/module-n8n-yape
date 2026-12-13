@@ -13,6 +13,7 @@ use Carbon\Carbon;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Modules\PaymentGatewayManager\YapeDemoPayment;
 
@@ -119,17 +120,50 @@ final class MercadoPagoService
 
     private function exchange(array $data): array
     {
-        $response = Http::asJson()->acceptJson()->timeout(8)->withOptions(['allow_redirects' => false])->post(self::API.'/oauth/token', [
-            'client_id' => (string) $this->setting('client_id'), 'client_secret' => (string) $this->setting('client_secret'),
-        ] + $data);
+        $trace = ! $this->live() && $data['grant_type'] === 'authorization_code';
+        try {
+            $response = Http::asJson()->acceptJson()->timeout(8)->withOptions(['allow_redirects' => false])->post(self::API.'/oauth/token', [
+                'client_id' => (string) $this->setting('client_id'), 'client_secret' => (string) $this->setting('client_secret'),
+            ] + $data);
+        } catch (\Illuminate\Http\Client\ConnectionException $exception) {
+            if ($trace) {
+                Log::warning('Mercado Pago sandbox OAuth transport failure');
+            }
+            throw $exception;
+        }
         $payload = $response->json();
-        abort_unless($response->successful() && is_array($payload), 502, 'No se pudo autorizar la conexión.');
+        if (! $response->successful() || ! is_array($payload)) {
+            if ($trace) {
+                $error = is_array($payload) ? ($payload['error'] ?? null) : null;
+                Log::warning('Mercado Pago sandbox OAuth exchange rejected', [
+                    'http_status' => $response->status(),
+                    'provider_error' => in_array($error, [
+                        'invalid_client', 'invalid_grant', 'invalid_request', 'invalid_scope',
+                        'unauthorized_client', 'unsupported_grant_type', 'invalid_token',
+                        'bad_request', 'forbidden', 'not_found', 'internal_server_error',
+                    ], true) ? $error : 'other_or_missing',
+                ]);
+            }
+            abort(502, 'No se pudo autorizar la conexión.');
+        }
         $merchant = $this->id($payload['user_id'] ?? null);
         $seconds = filter_var($payload['expires_in'] ?? null, FILTER_VALIDATE_INT);
         $mode = $payload['live_mode'] ?? null;
-        abort_unless($merchant && $seconds > 0 && $seconds <= 366 * 86400 && $mode === $this->live() && is_string($payload['access_token'] ?? null)
-            && strlen($payload['access_token']) >= 12 && is_string($payload['refresh_token'] ?? null)
-            && strlen($payload['refresh_token']) >= 12, 502, 'Mercado Pago devolvió una autorización incompatible.');
+        $hasAccessToken = is_string($payload['access_token'] ?? null) && strlen($payload['access_token']) >= 12;
+        $hasRefreshToken = is_string($payload['refresh_token'] ?? null) && strlen($payload['refresh_token']) >= 12;
+        $validExpiry = $seconds > 0 && $seconds <= 366 * 86400;
+        if (! $merchant || ! $validExpiry || $mode !== $this->live() || ! $hasAccessToken || ! $hasRefreshToken) {
+            if ($trace) {
+                Log::warning('Mercado Pago sandbox OAuth response incompatible', [
+                    'live_mode' => is_bool($mode) ? $mode : 'missing_or_invalid',
+                    'merchant_valid' => (bool) $merchant,
+                    'expiry_valid' => $validExpiry,
+                    'has_access_token' => $hasAccessToken,
+                    'has_refresh_token' => $hasRefreshToken,
+                ]);
+            }
+            abort(502, 'Mercado Pago devolvió una autorización incompatible.');
+        }
         return [
             'merchant_id' => $merchant, 'live' => $mode,
             'access_token' => Crypt::encryptString($payload['access_token']),
