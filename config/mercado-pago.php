@@ -5,6 +5,7 @@ return [
     'client_secret' => env('MERCADO_PAGO_CLIENT_SECRET'),
     'redirect_uri' => env('MERCADO_PAGO_REDIRECT_URI'),
     'webhook_secret' => env('MERCADO_PAGO_WEBHOOK_SECRET'),
+    'sandbox_preferences' => env('MERCADO_PAGO_SANDBOX_PREFERENCES', false),
     'sandbox_direct_orders' => env('MERCADO_PAGO_SANDBOX_DIRECT_ORDERS', false),
     'sandbox_orders_app_id' => env('MERCADO_PAGO_SANDBOX_ORDERS_APP_ID'),
     'sandbox_access_token' => env('MERCADO_PAGO_SANDBOX_ACCESS_TOKEN'),

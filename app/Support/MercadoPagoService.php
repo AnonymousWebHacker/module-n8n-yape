@@ -22,6 +22,7 @@ final class MercadoPagoService
     public const CONNECTIONS = 'pgm_mp_connections';
     public const STATES = 'pgm_mp_oauth_states';
     public const CHECKOUTS = 'pgm_mp_checkouts';
+    private const SANDBOX_PREFERENCE_PREFIX = 'sandbox-pref-';
     private const API = 'https://api.mercadopago.com';
 
     public function configured(): bool
@@ -33,7 +34,7 @@ final class MercadoPagoService
             && ($uri['path'] ?? null) === '/payment-gateways/mercado-pago/callback'
             && ! isset($uri['query']) && ! isset($uri['fragment'])
             && ! isset($uri['user'])
-            && (! $this->sandboxOrdersOAuth() || $this->id($this->setting('sandbox_seller_id')) !== null)
+            && (! ($this->sandboxOrdersOAuth() || $this->sandboxPreferences()) || $this->id($this->setting('sandbox_seller_id')) !== null)
             && (! $this->sandboxDirectOrders() || (
                 $this->id($this->setting('sandbox_seller_id')) !== null
                 && $this->id($this->setting('sandbox_orders_app_id')) !== null
@@ -54,12 +55,17 @@ final class MercadoPagoService
 
     private function sandboxDirectOrders(): bool
     {
-        return ! $this->live() && $this->setting('sandbox_direct_orders') === true;
+        return ! $this->live() && ! $this->sandboxPreferences() && $this->setting('sandbox_direct_orders') === true;
     }
 
     private function sandboxOrdersOAuth(): bool
     {
-        return ! $this->live() && $this->setting('sandbox_orders_oauth') === true;
+        return ! $this->live() && ! $this->sandboxPreferences() && $this->setting('sandbox_orders_oauth') === true;
+    }
+
+    private function sandboxPreferences(): bool
+    {
+        return ! $this->live() && $this->setting('sandbox_preferences') === true;
     }
 
     public function oauthUrl(int $company, int $user): string
@@ -263,29 +269,40 @@ final class MercadoPagoService
     public function createCheckout(Invoice $invoice): string
     {
         abort_unless($this->configured(), 503);
-        $checkout = DB::transaction(function () use ($invoice): object {
+        $preferences = $this->sandboxPreferences();
+        $email = trim((string) $invoice->customer?->email);
+        if ($preferences) {
+            abort_unless(filter_var($email, FILTER_VALIDATE_EMAIL), 422, 'La factura necesita un correo válido del cliente.');
+        }
+        $checkout = DB::transaction(function () use ($invoice, $preferences): object {
             $invoice = Invoice::query()->lockForUpdate()->findOrFail($invoice->id);
             abort_unless($this->eligible($invoice), 422);
             $connection = $this->connection((int) $invoice->company_id);
             abort_unless($connection && (bool) $connection->live === $this->live(), 409);
-            abort_if(($this->sandboxOrdersOAuth() || $this->sandboxDirectOrders()) && $connection->merchant_id !== $this->id($this->setting('sandbox_seller_id')), 409);
+            abort_if(($this->sandboxOrdersOAuth() || $this->sandboxDirectOrders() || $preferences) && $connection->merchant_id !== $this->id($this->setting('sandbox_seller_id')), 409);
             if (! $this->live()) {
                 $verified = DB::table(self::CHECKOUTS)->where('invoice_id', $invoice->id)
                     ->where('live', false)->where('status', 'test_verified')->exists();
                 abort_if($verified, 409, 'Esta factura ya tiene un pago de prueba verificado.');
             }
+            if ($preferences) {
+                abort_if(DB::table(self::CHECKOUTS)->where('invoice_id', $invoice->id)->where('live', false)
+                    ->where('status', 'pending')->whereNotNull('order_id')->exists(), 409, 'Esta factura ya tiene una orden pendiente.');
+            }
             $existing = DB::table(self::CHECKOUTS)->where('invoice_id', $invoice->id)->where('status', 'pending')
                 ->where('live', $this->live())->where('expires_at', '>', now())->first();
             if ($existing) {
                 abort_unless((int) $existing->amount_minor === (int) $invoice->due_amount
-                    && $existing->merchant_id === $connection->merchant_id, 409, 'Ya existe un cobro pendiente que debe revisarse.');
+                    && $existing->merchant_id === $connection->merchant_id
+                    && str_starts_with($existing->reference, self::SANDBOX_PREFERENCE_PREFIX) === $preferences
+                    && (! $preferences || $existing->checkout_url !== null), 409, 'Ya existe un cobro pendiente que debe revisarse.');
                 return $existing;
             }
             abort_if(YapeDemoPayment::query()->where('invoice_id', $invoice->id)->whereNull('payment_id')
                 ->where(fn ($query) => $query->where('expires_at', '>', now())->orWhereNotNull('code_digest'))
                 ->exists(), 409, 'Ya existe un cobro Yape pendiente para esta factura.');
             $values = [
-                'reference' => (string) Str::uuid(), 'company_id' => $invoice->company_id, 'invoice_id' => $invoice->id,
+                'reference' => ($preferences ? self::SANDBOX_PREFERENCE_PREFIX : '').Str::uuid(), 'company_id' => $invoice->company_id, 'invoice_id' => $invoice->id,
                 'merchant_id' => $connection->merchant_id, 'amount_minor' => (int) $invoice->due_amount,
                 'live' => $this->live(), 'checkout_url' => null, 'status' => 'pending',
                 'expires_at' => now()->addDay(), 'created_at' => now(), 'updated_at' => now(),
@@ -296,7 +313,9 @@ final class MercadoPagoService
         if ($checkout->checkout_url) {
             return $checkout->checkout_url;
         }
-        $email = trim((string) $invoice->customer?->email);
+        if ($preferences) {
+            return $this->createSandboxPreference($checkout, $email);
+        }
         abort_unless(filter_var($email, FILTER_VALIDATE_EMAIL), 422, 'La factura necesita un correo válido del cliente.');
         $amountMinor = (int) $checkout->amount_minor;
         $amount = sprintf('%d.%02d', intdiv($amountMinor, 100), $amountMinor % 100);
@@ -329,7 +348,36 @@ final class MercadoPagoService
         return $url;
     }
 
-    private function isCheckoutUrl(mixed $url): bool
+    private function createSandboxPreference(object $checkout, string $email): string
+    {
+        $access = $this->access((int) $checkout->company_id, $checkout->merchant_id);
+        $response = $this->orderRequest($access)->post(self::API.'/checkout/preferences', [
+            'external_reference' => $checkout->reference,
+            'payer' => ['email' => $email],
+            'items' => [[
+                'title' => 'Factura de Saldar', 'quantity' => 1, 'currency_id' => 'PEN',
+                'unit_price' => (int) $checkout->amount_minor / 100,
+            ]],
+            'expires' => true,
+            'expiration_date_from' => Carbon::parse($checkout->created_at)->toIso8601String(),
+            'expiration_date_to' => Carbon::parse($checkout->expires_at)->toIso8601String(),
+        ]);
+        $preference = $response->json();
+        $url = $preference['init_point'] ?? null;
+        $id = $preference['id'] ?? null;
+        abort_unless($response->successful() && $this->isCheckoutUrl($url, true)
+            && is_string($id) && preg_match('/\A[A-Za-z0-9-]{1,128}\z/', $id)
+            && ($preference['external_reference'] ?? null) === $checkout->reference
+            && $this->id($preference['collector_id'] ?? null) === $checkout->merchant_id, 502);
+
+        $saved = DB::table(self::CHECKOUTS)->where('reference', $checkout->reference)->where('status', 'pending')
+            ->whereNull('preference_id')->update(['checkout_url' => $url, 'preference_id' => $id, 'updated_at' => now()]);
+        abort_unless($saved === 1, 409);
+
+        return $url;
+    }
+
+    private function isCheckoutUrl(mixed $url, bool $preferences = false): bool
     {
         if (! is_string($url)) {
             return false;
@@ -338,7 +386,7 @@ final class MercadoPagoService
         return is_array($parts) && ($parts['scheme'] ?? '') === 'https'
             && in_array($parts['host'] ?? '', ['www.mercadopago.com.pe', 'mercadopago.com.pe'], true)
             && ! isset($parts['user']) && ! isset($parts['port'])
-            && preg_match('~\A/(?:mpe/)?checkout/~', $parts['path'] ?? '') === 1;
+            && preg_match($preferences ? '~\A/(?:mpe/)?checkout/(?:v1/)?(?:start|redirect|pay)\z~' : '~\A/(?:mpe/)?checkout/~', $parts['path'] ?? '') === 1;
     }
 
     public function signed(string $resource, string $requestId, string $signature, bool $order = false): bool
@@ -364,10 +412,12 @@ final class MercadoPagoService
 
     public function reconcile(string $id, string $merchant): void
     {
-        if (! $this->configured() || ! $this->live() || ! $this->id($merchant)) {
+        if (! $this->configured() || ! $this->id($merchant) || (! $this->live() && (
+            ! $this->sandboxPreferences() || $merchant !== $this->id($this->setting('sandbox_seller_id'))
+        ))) {
             return;
         }
-        $connection = DB::table(self::CONNECTIONS)->where('merchant_id', $merchant)->where('live', true)->first();
+        $connection = DB::table(self::CONNECTIONS)->where('merchant_id', $merchant)->where('live', $this->live())->first();
         if (! $connection) {
             return;
         }
@@ -379,9 +429,10 @@ final class MercadoPagoService
         abort_unless($response->successful(), 503);
         $payload = $response->json();
         $reference = $payload['external_reference'] ?? null;
-        if (! is_string($reference) || ! preg_match('/\A[A-Za-z0-9]{48}\z/', $reference)
+        $referencePattern = $this->live() ? '/\A[A-Za-z0-9]{48}\z/' : '/\A'.self::SANDBOX_PREFERENCE_PREFIX.'[0-9a-f-]{36}\z/';
+        if (! is_string($reference) || ! preg_match($referencePattern, $reference)
             || $this->id($payload['id'] ?? null) !== $id
-            || $this->id($payload['collector_id'] ?? null) !== $merchant || ($payload['live_mode'] ?? null) !== true) {
+            || $this->id($payload['collector_id'] ?? null) !== $merchant || ($payload['live_mode'] ?? null) !== $this->live()) {
             return;
         }
         $this->recordCheckoutResult($connection, $reference, $id, $payload);
@@ -434,6 +485,9 @@ final class MercadoPagoService
         DB::transaction(function () use ($connection, $reference, $id, $payload, $order): void {
             $query = DB::table(self::CHECKOUTS)->where('reference', $reference)->where('company_id', $connection->company_id)->where('merchant_id', $connection->merchant_id)->where('live', (bool) $connection->live);
             $query->where('order_id', $order ? $id : null);
+            if (! $order && ! $connection->live) {
+                $query->whereNotNull('preference_id');
+            }
             $checkout = $query->lockForUpdate()->first();
             if (! $checkout) {
                 return;

@@ -317,4 +317,74 @@ final class MercadoPagoFeatureTest extends TestCase
         $this->assertSame(6900, (int) $otherInvoice->fresh()->due_amount);
         $this->assertDatabaseHas(MercadoPagoService::CHECKOUTS, ['reference' => $reference, 'status' => 'review', 'payment_id' => null]);
     }
+
+    public function test_sandbox_preferences_uses_seller_oauth_and_verifies_payment_without_booking_it(): void
+    {
+        $this->seed(DatabaseSeeder::class);
+        $owner = User::query()->where('email', 'admin@invoiceshelf.com')->firstOrFail();
+        $company = $owner->companies()->firstOrFail();
+        $pen = \App\Domains\Money\Models\Currency::query()->where('code', 'PEN')->firstOrFail();
+        config(['pgm-mercado-pago.sandbox_preferences' => true, 'pgm-mercado-pago.sandbox_seller_id' => '391087']);
+        \App\Domains\Accounts\Models\CompanySetting::setSettings(['currency' => $pen->id], (int) $company->id);
+        $invoice = \App\Domains\Sales\Models\Invoice::factory()->create([
+            'company_id' => $company->id, 'currency_id' => $pen->id,
+            'status' => \App\Domains\Sales\Models\Invoice::STATUS_SENT,
+            'total' => 1000, 'due_amount' => 1000, 'base_due_amount' => 1000, 'exchange_rate' => 1,
+        ]);
+        $invoice->customer()->update(['email' => 'buyer@testuser.com']);
+        DB::table(MercadoPagoService::CONNECTIONS)->insert([
+            'company_id' => $company->id, 'merchant_id' => '391087', 'live' => false,
+            'access_token' => Crypt::encryptString('fixture-seller-oauth'), 'refresh_token' => Crypt::encryptString('fixture-refresh-token'),
+            'expires_at' => now()->addDay(),
+        ]);
+        $url = 'https://www.mercadopago.com.pe/mpe/checkout/start?pref_id=391087-fixture';
+        Http::fake(['https://api.mercadopago.com/checkout/preferences' => function ($request) use ($url) {
+            $this->assertTrue($request->hasHeader('Authorization', 'Bearer fixture-seller-oauth'));
+            $this->assertSame('PEN', $request['items'][0]['currency_id']);
+            $this->assertEquals(10, $request['items'][0]['unit_price']);
+
+            return Http::response([
+                'id' => '391087-fixture', 'collector_id' => 391087,
+                'external_reference' => $request['external_reference'], 'init_point' => $url,
+            ], 201);
+        }]);
+        Sanctum::actingAs($owner);
+        $path = self::API.'/invoices/'.$invoice->id.'/checkout';
+        $previous = str_repeat('C', 36);
+        DB::table(MercadoPagoService::CHECKOUTS)->insert([
+            'reference' => $previous, 'invoice_id' => $invoice->id, 'company_id' => $company->id,
+            'merchant_id' => '391087', 'status' => 'pending', 'amount_minor' => 1000, 'live' => false,
+            'order_id' => 'ORDTST'.str_repeat('A', 26), 'expires_at' => now()->subDay(),
+        ]);
+        $this->withHeader('company', (string) $company->id)->postJson($path)->assertConflict();
+        Http::assertNothingSent();
+        DB::table(MercadoPagoService::CHECKOUTS)->where('reference', $previous)->update(['status' => 'review']);
+        $this->postJson($path)->assertOk()->assertJson(['checkout_url' => $url]);
+        $this->postJson($path)->assertOk()->assertJson(['checkout_url' => $url]);
+        Http::assertSentCount(1);
+        $checkout = DB::table(MercadoPagoService::CHECKOUTS)->where('preference_id', '391087-fixture')->first();
+        $approved = [
+            'id' => 4419, 'external_reference' => $checkout->reference, 'collector_id' => 391087,
+            'live_mode' => false, 'status' => 'approved', 'transaction_amount' => '10.00', 'currency_id' => 'PEN',
+        ];
+        Http::fake(['https://api.mercadopago.com/v1/payments/4419' => Http::sequence()
+            ->push(array_replace($approved, ['live_mode' => true]))->push($approved)->push($approved)]);
+        $webhook = self::API.'/notifications?data.id=4419';
+        $body = ['type' => 'payment', 'user_id' => 391087];
+        $signature = hash_hmac('sha256', 'id:4419;request-id:req-004;ts:1797000010;', 'fixture-signing-secret');
+        $headers = ['x-request-id' => 'req-004', 'x-signature' => 'ts=1797000010,v1='.$signature];
+        $this->postJson($webhook, $body, array_replace($headers, ['x-request-id' => 'invalid']))->assertUnauthorized();
+        Http::assertNothingSent();
+        $this->postJson($webhook, $body, $headers)->assertOk();
+        $this->assertDatabaseHas(MercadoPagoService::CHECKOUTS, ['reference' => $checkout->reference, 'status' => 'pending']);
+        $this->postJson($webhook, $body, $headers)->assertOk();
+        $this->postJson($webhook, $body, $headers)->assertOk();
+        Http::assertSent(fn ($request) => $request->hasHeader('Authorization', 'Bearer fixture-seller-oauth'));
+        $this->assertSame(1000, (int) $invoice->fresh()->due_amount);
+        $this->assertDatabaseHas(MercadoPagoService::CHECKOUTS, [
+            'reference' => $checkout->reference, 'status' => 'test_verified', 'provider_payment_id' => '4419', 'payment_id' => null,
+        ]);
+        $this->assertSame(1, DB::table(MercadoPagoService::CHECKOUTS)->where('invoice_id', $invoice->id)->where('status', 'test_verified')->count());
+        $this->postJson($path)->assertConflict();
+    }
 }
