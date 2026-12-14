@@ -52,7 +52,11 @@ final class MercadoPagoController
         $attempt = $this->provider->consumeState($state, $user);
         abort_unless(Company::query()->whereKey($attempt->company_id)->where('owner_id', $user)->exists(), 403);
         $code = $request->query('code');
-        if (! is_string($code) || $code === '' || $request->query('error')) {
+        $hasCode = is_string($code) && trim($code) !== '';
+        $error = $request->query('error');
+        if (! $hasCode || $error !== null) {
+            $this->provider->logIncompleteCallback((int) $attempt->company_id, $hasCode, $error);
+
             return $this->returnToSettings('cancelled');
         }
         try {

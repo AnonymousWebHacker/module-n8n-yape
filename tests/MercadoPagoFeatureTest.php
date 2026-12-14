@@ -165,6 +165,35 @@ final class MercadoPagoFeatureTest extends TestCase
         $this->assertDatabaseCount(MercadoPagoService::CONNECTIONS, 0);
     }
 
+    #[\PHPUnit\Framework\Attributes\TestWith([['error' => 'access_denied'], 'access_denied', false])]
+    #[\PHPUnit\Framework\Attributes\TestWith([['error' => 'private-raw-value', 'code' => 'private-code'], 'other', true])]
+    #[\PHPUnit\Framework\Attributes\TestWith([[], 'missing', false])]
+    public function test_incomplete_sandbox_oauth_callback_logs_only_safe_metadata(array $params, string $error, bool $hasCode): void
+    {
+        $this->seed(DatabaseSeeder::class);
+        $owner = User::factory()->create(['role' => 'user']);
+        $company = Company::factory()->create(['owner_id' => $owner->id]);
+        $owner->companies()->attach($company->id);
+        config(['pgm-mercado-pago.sandbox_preferences' => true, 'pgm-mercado-pago.sandbox_seller_id' => '391087']);
+        Sanctum::actingAs($owner);
+        $url = $this->withHeader('company', (string) $company->id)->postJson(self::API.'/connect')->assertOk()->json('authorization_url');
+        parse_str(parse_url($url, PHP_URL_QUERY), $query);
+        $callback = self::CALLBACK.'?'.http_build_query($params + [
+            'state' => $query['state'], 'error_description' => 'private-raw-description',
+        ]);
+
+        Log::spy();
+        Http::fake();
+
+        $this->get($callback)->assertRedirect('/admin/settings/payment-gateway-manager?mercado_pago=cancelled');
+        $this->get($callback)->assertForbidden();
+        Log::shouldHaveReceived('warning')->once()->with('Mercado Pago sandbox OAuth callback incomplete', [
+            'company_id' => (int) $company->id, 'flow' => 'preferences', 'provider_error' => $error, 'has_code' => $hasCode,
+        ]);
+        Http::assertNothingSent();
+        $this->assertDatabaseCount(MercadoPagoService::CONNECTIONS, 0);
+    }
+
     public function test_notification_requires_valid_signature_and_test_mode_does_not_fetch_payment(): void
     {
         Http::fake();

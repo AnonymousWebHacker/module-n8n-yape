@@ -101,6 +101,24 @@ final class MercadoPagoService
         }, 3);
     }
 
+    public function logIncompleteCallback(int $company, bool $hasCode, mixed $error): void
+    {
+        if ($this->live()) {
+            return;
+        }
+
+        $knownErrors = [
+            'access_denied', 'invalid_request', 'unauthorized_client', 'invalid_scope',
+            'unsupported_response_type', 'server_error', 'temporarily_unavailable',
+        ];
+        Log::warning('Mercado Pago sandbox OAuth callback incomplete', [
+            'company_id' => $company,
+            'flow' => $this->sandboxPreferences() ? 'preferences' : 'orders',
+            'provider_error' => in_array($error, $knownErrors, true) ? $error : ($error === null ? 'missing' : 'other'),
+            'has_code' => $hasCode,
+        ]);
+    }
+
     public function connect(object $state, string $code, int $user): void
     {
         abort_unless($this->configured() && strlen($code) <= 512, 503);

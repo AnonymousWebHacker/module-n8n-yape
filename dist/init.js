@@ -305,7 +305,12 @@ window.InvoiceShelf.booting((_app, router, extensions) => {
           const route = router.currentRoute.value
           const result = route.query.mercado_pago
           if (typeof result === 'string') {
-            const messages = { connected: 'Autorización recibida. Comprueba la cuenta receptora.', cancelled: 'La autorización no se completó.', already_connected: 'Esa cuenta está vinculada o la empresa ya tiene una conexión.', error: 'Mercado Pago no pudo completar la autorización.' }
+            const messages = {
+              connected: 'Autorización recibida. Comprueba la cuenta receptora.',
+              cancelled: 'Mercado Pago devolvió una autorización incompleta. Vuelve a conectar tu cuenta.',
+              already_connected: 'Esa cuenta está vinculada o la empresa ya tiene una conexión.',
+              error: 'Saldar no pudo canjear el código de autorización de Mercado Pago. Vuelve a conectar tu cuenta.',
+            }
             if (Object.hasOwn(messages, result)) info.value = messages[result]
             const { mercado_pago: _discard, ...query } = route.query
             router.replace({ path: route.path, query, hash: route.hash })
