@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
+use Modules\PaymentGatewayManager\PollMercadoPagoOrders;
 use Modules\PaymentGatewayManager\Support\MercadoPagoService;
 use Tests\TestCase;
 
@@ -33,10 +34,14 @@ final class MercadoPagoFeatureTest extends TestCase
         if (! Schema::hasColumn(MercadoPagoService::CHECKOUTS, 'order_id')) {
             (require __DIR__.'/../database/migrations/2026_12_12_010002_add_order_id_to_mercado_pago_checkouts.php')->up();
         }
+        if (! Schema::hasColumn(MercadoPagoService::CHECKOUTS, 'next_poll_at')) {
+            (require __DIR__.'/../database/migrations/2026_12_16_010001_add_mercado_pago_order_polling.php')->up();
+        }
         if (! Schema::hasTable('pgm_yape_demo_payments')) {
             (require __DIR__.'/../database/migrations/2026_12_02_000004_create_yape_demo_payments.php')->up();
         }
         if (! Route::has('pgm.mercado-pago.callback')) {
+            $this->app[\Illuminate\Contracts\Console\Kernel::class]->registerCommand($this->app->make(PollMercadoPagoOrders::class));
             require __DIR__.'/../routes/mercado-pago.php';
         }
         config(['pgm-mercado-pago' => [
@@ -294,7 +299,7 @@ final class MercadoPagoFeatureTest extends TestCase
         Http::fake([$ordersUrl.'/'.$orderId => Http::sequence()
             ->push(array_replace($approved, ['external_reference' => 'another-invoice']))
             ->push(array_replace($approved, ['user_id' => '451129']))
-            ->push(array_replace($approved, ['status' => 'processing']))
+            ->push(array_replace($approved, ['status' => 'processing']), $live ? 200 : 503)
             ->push($approved)
             ->push($approved)
             ->push(array_replace($approved, ['status_detail' => 'partially_refunded']))]);
@@ -306,15 +311,29 @@ final class MercadoPagoFeatureTest extends TestCase
         Http::assertNothingSent();
         $this->postJson($url, $body, $headers)->assertOk();
         $this->postJson($url, $body, $headers)->assertOk();
-        $this->postJson($url, $body, $headers)->assertOk();
-        $this->assertSame(6000, (int) $invoice->fresh()->due_amount);
-        $this->postJson($url, $body, $headers)->assertOk();
+        if ($live) {
+            $this->postJson($url, $body, $headers)->assertOk();
+            $this->assertSame(6000, (int) $invoice->fresh()->due_amount);
+            $this->postJson($url, $body, $headers)->assertOk();
+        } else {
+            $this->artisan('pgm:mercado-pago-poll-orders')->expectsOutput('Orders queried: 0')->assertSuccessful();
+            config(['pgm-mercado-pago.poll_orders' => true]);
+            $this->artisan('pgm:mercado-pago-poll-orders')->expectsOutput('Orders queried: 1')->assertSuccessful();
+            $this->assertDatabaseHas(MercadoPagoService::CHECKOUTS, ['order_id' => $orderId, 'status' => 'pending', 'poll_attempts' => 1]);
+            $this->artisan('pgm:mercado-pago-poll-orders')->expectsOutput('Orders queried: 0')->assertSuccessful();
+            $this->travel(1)->minutes();
+            $this->artisan('pgm:mercado-pago-poll-orders')->expectsOutput('Orders queried: 1')->assertSuccessful();
+            $this->travelBack();
+            $this->assertDatabaseHas(MercadoPagoService::CHECKOUTS, ['order_id' => $orderId, 'status' => 'test_verified']);
+            $this->artisan('pgm:mercado-pago-poll-orders')->expectsOutput('Orders queried: 0')->assertSuccessful();
+        }
         $this->postJson($url, $body, $headers)->assertOk();
         if (! $live) {
             $this->assertSame(6000, (int) $invoice->fresh()->due_amount);
             $this->assertDatabaseHas(MercadoPagoService::CHECKOUTS, [
                 'order_id' => $orderId, 'status' => 'test_verified', 'payment_id' => null,
             ]);
+            $this->assertSame(0, \App\Domains\Receivables\Models\Payment::query()->where('notes', 'Mercado Pago: '.$orderId)->count());
             $this->postJson($checkoutPath)->assertConflict();
             $this->assertSame(1, DB::table(MercadoPagoService::CHECKOUTS)->where('invoice_id', $invoice->id)->count());
             return;

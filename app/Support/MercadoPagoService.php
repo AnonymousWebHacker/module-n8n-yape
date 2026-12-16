@@ -456,6 +456,44 @@ final class MercadoPagoService
         $this->recordCheckoutResult($connection, $reference, $id, $payload);
     }
 
+    public function pollOrders(): int
+    {
+        if ($this->setting('poll_orders') !== true || ! $this->configured() || $this->sandboxPreferences()) {
+            return 0;
+        }
+
+        $now = now();
+        $due = DB::table(self::CHECKOUTS)->where('live', $this->live())
+            ->where('status', 'pending')->whereNotNull('order_id')
+            ->where('expires_at', '>=', $now->copy()->subDay())
+            ->where(fn ($query) => $query->whereNull('next_poll_at')->orWhere('next_poll_at', '<=', $now));
+        $orders = (clone $due)->orderBy('poll_attempts')->orderBy('reference')->limit(5)
+            ->get(['reference', 'order_id', 'poll_attempts']);
+
+        $queried = 0;
+        foreach ($orders as $order) {
+            $attempts = min((int) $order->poll_attempts + 1, 16);
+            $delay = min(60, 2 ** min($attempts - 1, 6));
+            $claimed = (clone $due)->where('reference', $order->reference)->where('poll_attempts', $order->poll_attempts)
+                ->update(['poll_attempts' => $attempts, 'next_poll_at' => $now->copy()->addMinutes($delay)]);
+            if ($claimed !== 1) {
+                continue;
+            }
+
+            ++$queried;
+            try {
+                $this->reconcileOrder($order->order_id);
+            } catch (\Exception $exception) {
+                Log::warning('Mercado Pago order polling failed', [
+                    'order_id' => $order->order_id,
+                    'exception' => get_class($exception),
+                ]);
+            }
+        }
+
+        return $queried;
+    }
+
     public function reconcileOrder(string $id): void
     {
         if (! $this->configured() || ! $this->validOrderId($id)) {

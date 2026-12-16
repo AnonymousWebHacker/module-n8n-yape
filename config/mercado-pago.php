@@ -12,6 +12,7 @@ return [
     'sandbox_control_order_id' => env('MERCADO_PAGO_SANDBOX_CONTROL_ORDER_ID'),
     'sandbox_orders_oauth' => env('MERCADO_PAGO_SANDBOX_ORDERS_OAUTH', false),
     'sandbox_seller_id' => env('MERCADO_PAGO_SANDBOX_SELLER_ID'),
+    'poll_orders' => env('MERCADO_PAGO_POLL_ORDERS', false),
     'live' => env('MERCADO_PAGO_LIVE', false),
     'pkce' => env('MERCADO_PAGO_PKCE', false),
 ];

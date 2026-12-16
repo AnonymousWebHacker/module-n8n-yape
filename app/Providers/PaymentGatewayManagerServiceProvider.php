@@ -4,11 +4,13 @@ namespace Modules\PaymentGatewayManager\Providers;
 
 use App\Domains\Accounts\Models\CompanySetting;
 use App\Domains\Sales\Models\Invoice;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Str;
 use InvoiceShelf\Modules\Registry;
 use InvoiceShelf\Modules\Support\ModuleServiceProvider;
+use Modules\PaymentGatewayManager\PollMercadoPagoOrders;
 use Modules\PaymentGatewayManager\YapeDemoLink;
 use Modules\PaymentGatewayManager\YapeDemoPayment;
 use Modules\PaymentGatewayManager\YapePilotSettings;
@@ -29,7 +31,12 @@ final class PaymentGatewayManagerServiceProvider extends ModuleServiceProvider
     {
         parent::boot();
         $this->loadViewsFrom(module_path($this->name, 'resources/views'), 'pgm');
-        $this->commands([YapeDemoLink::class]);
+        $this->commands([YapeDemoLink::class, PollMercadoPagoOrders::class]);
+        if (config('pgm-mercado-pago.poll_orders') === true) {
+            $this->callAfterResolving(Schedule::class, function (Schedule $schedule): void {
+                $schedule->command('pgm:mercado-pago-poll-orders')->everyMinute()->withoutOverlapping(5);
+            });
+        }
 
         $this->loadRoutesFrom(module_path($this->name, 'routes/yape.php'));
         $this->loadRoutesFrom(module_path($this->name, 'routes/wallet-checkout.php'));
