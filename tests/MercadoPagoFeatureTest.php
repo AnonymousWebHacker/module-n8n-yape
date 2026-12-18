@@ -215,7 +215,8 @@ final class MercadoPagoFeatureTest extends TestCase
     #[\PHPUnit\Framework\Attributes\TestWith([true])]
     #[\PHPUnit\Framework\Attributes\TestWith([false])]
     #[\PHPUnit\Framework\Attributes\TestWith([false, true])]
-    public function test_approved_order_is_checked_and_recorded_once_for_the_right_merchant(bool $live, bool $direct = false): void
+    #[\PHPUnit\Framework\Attributes\TestWith([false, true, true])]
+    public function test_approved_order_is_checked_and_recorded_once_for_the_right_merchant(bool $live, bool $direct = false, bool $sandboxAccounting = false): void
     {
         $this->seed(DatabaseSeeder::class);
         $owner = User::query()->where('email', 'admin@invoiceshelf.com')->firstOrFail();
@@ -302,7 +303,9 @@ final class MercadoPagoFeatureTest extends TestCase
             ->push(array_replace($approved, ['status' => 'processing']), $live ? 200 : 503)
             ->push($approved)
             ->push($approved)
-            ->push(array_replace($approved, ['status_detail' => 'partially_refunded']))]);
+            ->push($sandboxAccounting ? $approved : array_replace($approved, ['status_detail' => 'partially_refunded']))
+            ->push($approved)
+            ->push($approved)]);
         $signature = hash_hmac('sha256', 'id:'.strtolower($orderId).';request-id:req-001;ts:1797000010;', 'fixture-signing-secret');
         $url = self::API.'/notifications?data.id='.$orderId;
         $body = ['type' => 'order', 'user_id' => 391087];
@@ -336,6 +339,27 @@ final class MercadoPagoFeatureTest extends TestCase
             $this->assertSame(0, \App\Domains\Receivables\Models\Payment::query()->where('notes', 'Mercado Pago: '.$orderId)->count());
             $this->postJson($checkoutPath)->assertConflict();
             $this->assertSame(1, DB::table(MercadoPagoService::CHECKOUTS)->where('invoice_id', $invoice->id)->count());
+            if ($sandboxAccounting) {
+                $setting = 'pgm-mercado-pago.sandbox_orders_accounting_company_id';
+                config([$setting => (string) ($company->id + 1)]);
+                $this->postJson($url, $body, $headers)->assertOk();
+                $this->assertSame(6000, (int) $invoice->fresh()->due_amount);
+
+                config([$setting => (string) $company->id]);
+                $this->travel(3)->minutes();
+                $this->artisan('pgm:mercado-pago-poll-orders')->expectsOutput('Orders queried: 1')->assertSuccessful();
+                $this->postJson($url, $body, $headers)->assertOk();
+                $this->assertDatabaseHas(MercadoPagoService::CHECKOUTS, ['order_id' => $orderId, 'status' => 'paid']);
+                $this->assertSame(0, (int) $invoice->fresh()->due_amount);
+                $payments = \App\Domains\Receivables\Models\Payment::query()->where('notes', 'Mercado Pago: '.$orderId)->get();
+                $this->assertCount(1, $payments);
+                $this->assertDatabaseHas(\App\Domains\Receivables\Models\PaymentMethod::class, [
+                    'id' => $payments->sole()->payment_method_id,
+                    'name' => 'Mercado Pago (prueba)',
+                    'company_id' => $company->id,
+                ]);
+            }
+
             return;
         }
 

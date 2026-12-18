@@ -456,6 +456,13 @@ final class MercadoPagoService
         $this->recordCheckoutResult($connection, $reference, $id, $payload);
     }
 
+    private function sandboxOrdersAccountingCompany(): ?string
+    {
+        return $this->live() || $this->sandboxPreferences()
+            ? null
+            : $this->id($this->setting('sandbox_orders_accounting_company_id'));
+    }
+
     public function pollOrders(): int
     {
         if ($this->setting('poll_orders') !== true || ! $this->configured() || $this->sandboxPreferences()) {
@@ -463,8 +470,15 @@ final class MercadoPagoService
         }
 
         $now = now();
+        $accountingCompany = $this->sandboxOrdersAccountingCompany();
         $due = DB::table(self::CHECKOUTS)->where('live', $this->live())
-            ->where('status', 'pending')->whereNotNull('order_id')
+            ->where(function ($query) use ($accountingCompany) {
+                $query->where('status', 'pending');
+                if ($accountingCompany !== null) {
+                    $query->orWhere(fn ($verified) => $verified->where('company_id', $accountingCompany)
+                        ->where('status', 'test_verified')->whereNull('payment_id'));
+                }
+            })->whereNotNull('order_id')
             ->where('expires_at', '>=', $now->copy()->subDay())
             ->where(fn ($query) => $query->whereNull('next_poll_at')->orWhere('next_poll_at', '<=', $now));
         $orders = (clone $due)->orderBy('poll_attempts')->orderBy('reference')->limit(5)
@@ -558,7 +572,12 @@ final class MercadoPagoService
                 $query->update(['status' => 'review', 'updated_at' => now()]);
                 return;
             }
-            if ($checkout->status !== 'pending' || $status !== 'approved') {
+            $sandboxAccounting = $order && ! $connection->live && $checkout->payment_id === null
+                && (string) $checkout->company_id === $this->sandboxOrdersAccountingCompany()
+                && $this->validOrderId($id);
+            $previouslyVerified = $sandboxAccounting && $checkout->status === 'test_verified'
+                && $checkout->provider_payment_id === $id;
+            if (($checkout->status !== 'pending' && ! $previouslyVerified) || $status !== 'approved') {
                 return;
             }
             $invoice = Invoice::query()->lockForUpdate()->findOrFail($checkout->invoice_id);
@@ -580,11 +599,11 @@ final class MercadoPagoService
             if (! DB::table(self::CONNECTIONS)->where('company_id', $invoice->company_id)->where('merchant_id', $checkout->merchant_id)->where('live', (bool) $connection->live)->exists()) {
                 return;
             }
-            if (! $connection->live) {
+            if (! $connection->live && ! $sandboxAccounting) {
                 $query->update(['provider_payment_id' => $id, 'status' => 'test_verified', 'updated_at' => now()]);
                 return;
             }
-            $method = PaymentMethod::query()->firstOrCreate(['company_id' => $invoice->company_id, 'name' => 'Mercado Pago', 'type' => PaymentMethod::TYPE_GENERAL]);
+            $method = PaymentMethod::query()->firstOrCreate(['company_id' => $invoice->company_id, 'name' => $sandboxAccounting ? 'Mercado Pago (prueba)' : 'Mercado Pago', 'type' => PaymentMethod::TYPE_GENERAL]);
             $numbering = app(PaymentNumberAssigner::class)->next(new Payment, (int) $invoice->company_id, (int) $invoice->customer_id, generateNumber: true);
             $payment = app(PaymentService::class)->create([
                 'company_id' => $invoice->company_id, 'customer_id' => $invoice->customer_id, 'currency_id' => $invoice->currency_id,
