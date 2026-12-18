@@ -547,6 +547,7 @@ final class MercadoPagoService
             'transaction_amount' => $matchesAmount ? $order['total_paid_amount'] : null,
             'currency_id' => $order['currency'] ?? null,
             'date_approved' => $order['last_updated_date'] ?? null,
+            'gateway_metadata' => MercadoPagoOrderPaymentMetadata::fromVerifiedOrder($order),
         ], true);
     }
 
@@ -605,11 +606,18 @@ final class MercadoPagoService
             }
             $method = PaymentMethod::query()->firstOrCreate(['company_id' => $invoice->company_id, 'name' => $sandboxAccounting ? 'Mercado Pago (prueba)' : 'Mercado Pago', 'type' => PaymentMethod::TYPE_GENERAL]);
             $numbering = app(PaymentNumberAssigner::class)->next(new Payment, (int) $invoice->company_id, (int) $invoice->customer_id, generateNumber: true);
+            $metadata = $payload['gateway_metadata'] ?? [];
+            if ($metadata !== []) {
+                $paymentModel = new Payment;
+                if (! $paymentModel->getConnection()->getSchemaBuilder()->hasColumns($paymentModel->getTable(), array_keys($metadata))) {
+                    $metadata = [];
+                }
+            }
             $payment = app(PaymentService::class)->create([
                 'company_id' => $invoice->company_id, 'customer_id' => $invoice->customer_id, 'currency_id' => $invoice->currency_id,
                 'payment_date' => $approvedAt->toDateString(), 'payment_number' => $numbering->number,
                 'payment_method_id' => $method->id, 'amount' => $checkout->amount_minor, 'notes' => 'Mercado Pago: '.$id,
-            ], [['invoice_id' => $invoice->id, 'amount' => $checkout->amount_minor]]);
+            ] + $metadata, [['invoice_id' => $invoice->id, 'amount' => $checkout->amount_minor]]);
             $query->update(['provider_payment_id' => $id, 'payment_id' => $payment->id, 'status' => 'paid', 'updated_at' => now()]);
         }, 3);
     }

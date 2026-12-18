@@ -358,6 +358,16 @@ final class MercadoPagoFeatureTest extends TestCase
                 $this->assertSame(0, (int) $invoice->fresh()->due_amount);
                 $payments = \App\Domains\Receivables\Models\Payment::query()->where('notes', 'Mercado Pago: '.$orderId)->get();
                 $this->assertCount(1, $payments);
+                if (Schema::hasColumn($payments->sole()->getTable(), 'payment_source')) {
+                    $this->assertDatabaseHas($payments->sole()->getTable(), [
+                        'id' => $payments->sole()->id,
+                        'payment_source' => 'gateway',
+                        'payment_processor' => 'mercado_pago',
+                        'provider_transaction_id' => 'PAYACCREDITED',
+                        'payment_method_code' => 'account_money',
+                        'payment_method_type' => 'account_money',
+                    ]);
+                }
                 $this->assertDatabaseHas(\App\Domains\Receivables\Models\PaymentMethod::class, [
                     'id' => $payments->sole()->payment_method_id,
                     'name' => 'Mercado Pago (prueba)',
