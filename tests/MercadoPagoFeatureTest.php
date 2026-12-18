@@ -295,6 +295,11 @@ final class MercadoPagoFeatureTest extends TestCase
             'id' => $orderId, 'type' => 'online', 'user_id' => '391087', 'external_reference' => $checkout->reference,
             'status' => 'processed', 'status_detail' => 'accredited', 'currency' => 'PEN',
             'total_amount' => '60.00', 'total_paid_amount' => '60.00',
+            'transactions' => ['payments' => [
+                ['id' => 'PAYREJECTED', 'status' => 'failed', 'status_detail' => 'rejected'],
+                ['id' => 'PAYACCREDITED', 'status' => 'processed', 'status_detail' => 'accredited',
+                    'payment_method' => ['id' => 'account_money', 'type' => 'account_money']],
+            ]],
             'integration_data' => ['application_id' => $appId],
         ];
         Http::fake([$ordersUrl.'/'.$orderId => Http::sequence()
