@@ -284,6 +284,28 @@ final class MercadoPagoService
             && ($order['status_detail'] ?? null) === 'accredited', 502, 'No se pudo verificar la orden de control de Mercado Pago Pruebas.');
     }
 
+    public function customerCheckoutAvailable(Invoice $invoice, bool $forEmail): ?bool
+    {
+        if (! $this->configured() || ! $this->eligible($invoice, allowDraft: $forEmail)
+            || ! filter_var(trim((string) $invoice->customer?->email), FILTER_VALIDATE_EMAIL)) {
+            return null;
+        }
+
+        return $this->checkoutConnection((int) $invoice->company_id) ? true : null;
+    }
+
+    private function checkoutConnection(int $companyId): ?object
+    {
+        $connection = $this->connection($companyId);
+        if (! $connection || (bool) $connection->live !== $this->live()
+            || (($this->sandboxOrdersOAuth() || $this->sandboxDirectOrders() || $this->sandboxPreferences())
+                && $connection->merchant_id !== $this->id($this->setting('sandbox_seller_id')))) {
+            return null;
+        }
+
+        return $connection;
+    }
+
     public function createCheckout(Invoice $invoice): string
     {
         abort_unless($this->configured(), 503);
@@ -295,9 +317,8 @@ final class MercadoPagoService
         $checkout = DB::transaction(function () use ($invoice, $preferences): object {
             $invoice = Invoice::query()->lockForUpdate()->findOrFail($invoice->id);
             abort_unless($this->eligible($invoice), 422);
-            $connection = $this->connection((int) $invoice->company_id);
-            abort_unless($connection && (bool) $connection->live === $this->live(), 409);
-            abort_if(($this->sandboxOrdersOAuth() || $this->sandboxDirectOrders() || $preferences) && $connection->merchant_id !== $this->id($this->setting('sandbox_seller_id')), 409);
+            $connection = $this->checkoutConnection((int) $invoice->company_id);
+            abort_unless($connection, 409);
             if (! $this->live()) {
                 $verified = DB::table(self::CHECKOUTS)->where('invoice_id', $invoice->id)
                     ->where('live', false)->where('status', 'test_verified')->exists();
@@ -329,6 +350,8 @@ final class MercadoPagoService
             return (object) $values;
         }, 3);
         if ($checkout->checkout_url) {
+            abort_unless($this->isCheckoutUrl($checkout->checkout_url, $preferences), 502);
+
             return $checkout->checkout_url;
         }
         if ($preferences) {
@@ -622,9 +645,10 @@ final class MercadoPagoService
         }, 3);
     }
 
-    private function eligible(Invoice $invoice): bool
+    private function eligible(Invoice $invoice, bool $allowDraft = false): bool
     {
-        return in_array($invoice->status, [Invoice::STATUS_SENT, Invoice::STATUS_VIEWED], true)
+        return (in_array($invoice->status, [Invoice::STATUS_SENT, Invoice::STATUS_VIEWED], true)
+            || ($allowDraft && $invoice->status === Invoice::STATUS_DRAFT))
             && ! $invoice->isCreditNote() && $invoice->due_amount > 0 && $invoice->currency?->code === 'PEN'
             && (int) CompanySetting::getSetting('currency', $invoice->company_id) === (int) $invoice->currency_id;
     }

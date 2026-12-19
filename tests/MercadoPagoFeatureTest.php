@@ -9,12 +9,14 @@ use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
 use Modules\PaymentGatewayManager\PollMercadoPagoOrders;
+use Modules\PaymentGatewayManager\Providers\PaymentGatewayManagerServiceProvider;
 use Modules\PaymentGatewayManager\Support\MercadoPagoService;
 use Tests\TestCase;
 
@@ -284,9 +286,18 @@ final class MercadoPagoFeatureTest extends TestCase
             Http::assertSentCount(1);
             Http::assertSent(fn ($request) => $request->method() === 'GET' && $request->hasHeader('Authorization', 'Bearer '.$token));
         }
+        $available = 'invoiceshelf.invoice.customer-checkout-available';
+        if (! Event::hasListeners($available)) {
+            (new PaymentGatewayManagerServiceProvider($this->app))->boot();
+        }
+        $draft = clone $invoice;
+        $draft->status = \App\Domains\Sales\Models\Invoice::STATUS_DRAFT;
+        $this->assertNull(Event::until($available, [$draft, false]));
+        $this->assertTrue(Event::until($available, [$draft, true]));
+        $this->assertTrue(Event::until($available, [$invoice, false]));
+        $this->assertSame($checkoutUrl, Event::until('invoiceshelf.invoice.start-customer-checkout', [$invoice]));
         $this->withHeader('company', (string) $company->id)->postJson($checkoutPath)->assertOk()
             ->assertJson(['checkout_url' => $checkoutUrl]);
-        $this->postJson($checkoutPath)->assertOk()->assertJson(['checkout_url' => $checkoutUrl]);
         Http::assertSentCount($direct ? 3 : 1);
         $checkout = DB::table(MercadoPagoService::CHECKOUTS)->where('invoice_id', $invoice->id)->first();
         $this->assertSame($orderId, $checkout->order_id);

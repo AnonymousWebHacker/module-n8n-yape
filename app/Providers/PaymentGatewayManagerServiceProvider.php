@@ -11,6 +11,7 @@ use Illuminate\Support\Str;
 use InvoiceShelf\Modules\Registry;
 use InvoiceShelf\Modules\Support\ModuleServiceProvider;
 use Modules\PaymentGatewayManager\PollMercadoPagoOrders;
+use Modules\PaymentGatewayManager\Support\MercadoPagoService;
 use Modules\PaymentGatewayManager\YapeDemoLink;
 use Modules\PaymentGatewayManager\YapeDemoPayment;
 use Modules\PaymentGatewayManager\YapePilotSettings;
@@ -41,6 +42,8 @@ final class PaymentGatewayManagerServiceProvider extends ModuleServiceProvider
         $this->loadRoutesFrom(module_path($this->name, 'routes/yape.php'));
         $this->loadRoutesFrom(module_path($this->name, 'routes/wallet-checkout.php'));
         $this->loadRoutesFrom(module_path($this->name, 'routes/mercado-pago.php'));
+        Event::listen('invoiceshelf.invoice.customer-checkout-available', MercadoPagoService::class.'@customerCheckoutAvailable');
+        Event::listen('invoiceshelf.invoice.start-customer-checkout', MercadoPagoService::class.'@createCheckout');
         Event::listen('invoiceshelf.invoice.preparing-payment-email', $this->preparePaymentEmail(...));
         Event::listen('invoiceshelf.invoice.previewing-payment-email', fn (Invoice $invoice, array $envelope): ?string => $this->preparePaymentEmail($invoice, $envelope, preview: true));
         Registry::registerScript('payment-gateway-manager', module_path($this->name, 'dist/init.js'));
