@@ -1,13 +1,15 @@
 {
     "title": "Pasarelas de pago",
     "page": "configure-n8n",
-    "page_label": "Configurar Yape y n8n",
-    "long_description": "Configura las pasarelas de tu negocio en Ajustes de empresa. Yape y Plin reciben avisos de la app mediante n8n. Mercado Pago puede conectarse por OAuth cuando se configure la aplicación de Saldar. Los fondos llegan a la cuenta del negocio.",
+    "page_label": "Configurar receptor n8n",
+    "long_description": "Centraliza las pasarelas de pago de cada empresa en Saldar. Conecta Mercado Pago Checkout Pro mediante OAuth cuando la aplicación esté configurada y recibe avisos de Yape y Plin a través de Android y n8n. Yape puede conciliar cobros por código, importe y empresa; los avisos de Plin quedan para revisión manual. Los clientes consultan su factura y pagan mediante las opciones habilitadas. Los fondos llegan a la cuenta del negocio, no a Saldar. Las disponibilidades dependen de la configuración y de cada proveedor.",
     "highlights": [
-        "Yape por notificaciones: conciliación por código, monto y empresa.",
-        "Plin por notificaciones: recepción y revisión; no marca facturas como pagadas automáticamente.",
-        "Mercado Pago Checkout Pro: conexión OAuth por empresa; requiere configurar la app de Saldar.",
-        "Culqi: por evaluar. Aún no se puede conectar."
+        "Mercado Pago Checkout Pro: conexión OAuth independiente por empresa.",
+        "Yape por notificaciones: conciliación por código, importe, tiempo y empresa.",
+        "Plin por notificaciones: recepción de avisos para revisión manual.",
+        "Enlaces de pago vinculados a las facturas pendientes y registro de cobros verificados.",
+        "Fondos directos a la cuenta receptora del negocio.",
+        "Culqi: por evaluar; no está disponible para conectar."
     ],
     "faq": [
         {
@@ -34,5 +36,10 @@
             "question": "¿Qué pasa si el aviso de Yape llega tarde?",
             "answer": "Si el cliente ya ingresó el código, Saldar espera el aviso de n8n. Un aviso válido podrá completar la conciliación sin que el cliente tenga que volver a ingresarlo."
         }
+    ],
+    "author": "Saldar",
+    "screenshots": [
+        "conexiones-empresa.png",
+        "factura-pago.png"
     ]
 }
