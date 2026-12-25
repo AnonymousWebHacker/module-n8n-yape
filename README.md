@@ -11,7 +11,7 @@ Run from the InvoiceShelf root, assuming the ZIP is in `/tmp` and the applicatio
 ```bash
 sudo -u www-data -- mkdir -p Modules
 sudo -u www-data -- unzip -o /tmp/PaymentGatewayManager.zip -d Modules
-sudo -u www-data -- php artisan install:module PaymentGatewayManager 1.3.0
+sudo -u www-data -- php artisan install:module PaymentGatewayManager 1.3.1
 ```
 
 The install command applies the pending migrations. Back up the database before updating a production instance.
