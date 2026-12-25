@@ -310,7 +310,7 @@ final class MercadoPagoService
     {
         abort_unless($this->configured(), 503);
         $preferences = $this->sandboxPreferences();
-        $email = trim((string) $invoice->customer?->email);
+        $email = trim((string) $invoice->customer()->value('email'));
         if ($preferences) {
             abort_unless(filter_var($email, FILTER_VALIDATE_EMAIL), 422, 'La factura necesita un correo válido del cliente.');
         }
